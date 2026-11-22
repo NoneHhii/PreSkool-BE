@@ -1,9 +1,10 @@
 import type { Request, Response } from "express";
-import * as academicService from "./academic.service";
-import * as validation from "./academic.validation";
-import prisma from "../../config/prisma";
+import * as academicService from "./academic.service.ts";
+import * as validation from "./academic.validation.ts";
+import prisma from "../../config/prisma.ts";
+
 // Faculties
-export const getFaculties = async (req: Request, res: Response) => {
+export const getFaculties = async (_req: Request, res: Response) => {
     try {
         const faculties = await academicService.getFaculties();
         return res.status(200).json({ message: "Success", data: faculties });
@@ -23,8 +24,76 @@ export const createFaculty = async (req: Request, res: Response) => {
     }
 };
 
+export const updateFacultyLeadership = async (req: Request, res: Response) => {
+    try {
+        const id = req.params.id as string;
+        const result = validation.updateFacultyLeadershipSchema.safeParse(req.body);
+        if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
+        const updated = await academicService.updateFacultyLeadership(id, result.data);
+        return res.status(200).json({ message: "Faculty leadership updated", data: updated });
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message });
+    }
+};
+
+// Departments (Bộ môn)
+export const getDepartments = async (req: Request, res: Response) => {
+    try {
+        const facultyId = req.query.facultyId as string | undefined;
+        const departments = await academicService.getDepartments(facultyId);
+        return res.status(200).json({ message: "Success", data: departments });
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message });
+    }
+};
+
+export const createDepartment = async (req: Request, res: Response) => {
+    try {
+        const result = validation.createDepartmentSchema.safeParse(req.body);
+        if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
+        const dept = await academicService.createDepartment(result.data);
+        return res.status(201).json({ message: "Department created", data: dept });
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message });
+    }
+};
+
+export const updateDepartment = async (req: Request, res: Response) => {
+    try {
+        const id = req.params.id as string;
+        const result = validation.updateDepartmentSchema.safeParse(req.body);
+        if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
+        const updated = await academicService.updateDepartment(id, result.data);
+        return res.status(200).json({ message: "Department updated", data: updated });
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message });
+    }
+};
+
+export const deleteDepartment = async (req: Request, res: Response) => {
+    try {
+        const id = req.params.id as string;
+        await academicService.deleteDepartment(id);
+        return res.status(200).json({ message: "Department deleted" });
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message });
+    }
+};
+
+export const assignDepartmentHead = async (req: Request, res: Response) => {
+    try {
+        const id = req.params.id as string;
+        const result = validation.assignDepartmentHeadSchema.safeParse(req.body);
+        if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
+        const updated = await academicService.assignDepartmentHead(id, result.data.headId);
+        return res.status(200).json({ message: "Department head assigned", data: updated });
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message });
+    }
+};
+
 // Majors
-export const getMajors = async (req: Request, res: Response) => {
+export const getMajors = async (_req: Request, res: Response) => {
     try {
         const majors = await academicService.getMajors();
         return res.status(200).json({ message: "Success", data: majors });
@@ -45,7 +114,7 @@ export const createMajor = async (req: Request, res: Response) => {
 };
 
 // Courses
-export const getCourses = async (req: Request, res: Response) => {
+export const getCourses = async (_req: Request, res: Response) => {
     try {
         const courses = await academicService.getCourses();
         return res.status(200).json({ message: "Success", data: courses });
@@ -65,8 +134,20 @@ export const createCourse = async (req: Request, res: Response) => {
     }
 };
 
+export const updateCourse = async (req: Request, res: Response) => {
+    try {
+        const id = req.params.id as string;
+        const result = validation.updateCourseSchema.safeParse(req.body);
+        if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
+        const updated = await academicService.updateCourse(id, result.data);
+        return res.status(200).json({ message: "Course updated", data: updated });
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message });
+    }
+};
+
 // Classes
-export const getClasses = async (req: Request, res: Response) => {
+export const getClasses = async (_req: Request, res: Response) => {
     try {
         const classes = await academicService.getClasses();
         return res.status(200).json({ message: "Success", data: classes });
@@ -81,6 +162,17 @@ export const createClass = async (req: Request, res: Response) => {
         if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
         const newClass = await academicService.createClass(result.data);
         return res.status(201).json({ message: "Class created", data: newClass });
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message });
+    }
+};
+
+export const assignClassesDepartment = async (req: Request, res: Response) => {
+    try {
+        const result = validation.assignClassesDepartmentSchema.safeParse(req.body);
+        if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
+        const data = await academicService.assignClassesToDepartment(result.data.classIds, result.data.departmentId);
+        return res.status(200).json({ message: data.message, data });
     } catch (error: any) {
         return res.status(400).json({ message: error.message });
     }
@@ -102,7 +194,8 @@ export const assignStudentsToClass = async (req: Request, res: Response) => {
 export const getSchedule = async (req: Request, res: Response) => {
     try {
         const user = (req as any).user;
-        const schedules = await academicService.getSchedule(user.userId, user.role);
+        const includeTentative = req.query.includeTentative === "true";
+        const schedules = await academicService.getSchedule(user.userId, user.role, includeTentative);
         return res.status(200).json({ message: "Success", data: schedules });
     } catch (error: any) {
         return res.status(400).json({ message: error.message });
@@ -135,7 +228,6 @@ export const markAttendance = async (req: Request, res: Response) => {
 export const getStudentAttendanceStats = async (req: Request, res: Response) => {
     try {
         const { id } = req.params;
-        // Optionally verify if user has permission to view this student's stats
         const stats = await academicService.getStudentAttendanceStats(id as string);
         return res.status(200).json({ message: "Success", data: stats });
     } catch (error: any) {
@@ -143,7 +235,7 @@ export const getStudentAttendanceStats = async (req: Request, res: Response) => 
     }
 };
 
-// Utilities for UI Lookups
+// Utilities & Teacher Management
 export const getStudents = async (req: Request, res: Response) => {
     try {
         const homeroomClassId = req.query.homeroomClassId as string | undefined;
@@ -156,8 +248,46 @@ export const getStudents = async (req: Request, res: Response) => {
 
 export const getTeachers = async (req: Request, res: Response) => {
     try {
-        const teachers = await academicService.getTeachers();
+        const { facultyId, departmentId, position, contractType, academicDegree, search, academicYear, semester } = req.query;
+        const teachers = await academicService.getTeachers({
+            facultyId: facultyId as string | undefined,
+            departmentId: departmentId as string | undefined,
+            position: position as string | undefined,
+            contractType: contractType as string | undefined,
+            academicDegree: academicDegree as string | undefined,
+            search: search as string | undefined,
+            academicYear: academicYear as string | undefined,
+            semester: semester ? parseInt(semester as string, 10) : undefined,
+        });
         return res.status(200).json({ message: "Success", data: teachers });
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message });
+    }
+};
+
+export const updateTeacher = async (req: Request, res: Response) => {
+    try {
+        const id = req.params.id as string;
+        const result = validation.updateTeacherSchema.safeParse(req.body);
+        if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
+        const updated = await academicService.updateTeacher(id, result.data);
+        return res.status(200).json({ message: "Teacher updated", data: updated });
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message });
+    }
+};
+
+export const updateTeacherQualifiedCourses = async (req: Request, res: Response) => {
+    try {
+        const user = (req as any).user;
+        if (user?.role === "TEACHER" && !["HEAD_OF_DEPARTMENT", "DEAN", "VICE_DEAN"].includes(user.teacher?.position)) {
+            return res.status(403).json({ message: "Forbidden: Chỉ Admin hoặc Trưởng BM/Khoa mới được gán chuyên môn giảng dạy" });
+        }
+        const id = req.params.id as string;
+        const result = validation.updateTeacherQualifiedCoursesSchema.safeParse(req.body);
+        if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
+        const updated = await academicService.updateTeacherQualifiedCourses(id, result.data.courseIds);
+        return res.status(200).json({ message: "Qualified courses updated", data: updated });
     } catch (error: any) {
         return res.status(400).json({ message: error.message });
     }
@@ -189,7 +319,7 @@ export const autoAssignClasses = async (req: Request, res: Response) => {
 };
 
 // Homeroom Classes
-export const getHomeroomClasses = async (req: Request, res: Response) => {
+export const getHomeroomClasses = async (_req: Request, res: Response) => {
     try {
         const homerooms = await academicService.getHomeroomClasses();
         return res.status(200).json({ message: "Success", data: homerooms });
@@ -211,7 +341,7 @@ export const createHomeroomClass = async (req: Request, res: Response) => {
 
 export const assignHomeroomToClass = async (req: Request, res: Response) => {
     try {
-        const { id } = req.params; // Course Class ID
+        const { id } = req.params;
         const result = validation.assignHomeroomSchema.safeParse(req.body);
         if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
         const assignResult = await academicService.assignHomeroomToClass(id as string, result.data.homeroomClassId);
@@ -244,7 +374,6 @@ export const autoAssignHomerooms = async (req: Request, res: Response) => {
         return res.status(400).json({ message: error.message });
     }
 };
-
 
 export const autoAssignAllFreshmen = async (req: Request, res: Response) => {
     try {
@@ -286,17 +415,10 @@ export const getAvailableClasses = async (req: Request, res: Response) => {
 
 export const enrollClass = async (req: Request, res: Response) => {
     try {
-        const { id } = req.params; // classId
-        // Assuming studentId comes from the authenticated user (req.user)
-        // Since we don't have req.user typed fully, we assume we find the student record.
-        // Wait, req.user has id (userId). We need to get the Student record for this user.
-        // For simplicity, if they pass studentId in body (for admin testing) or we extract from req.user
-        
+        const { id } = req.params;
         let studentId = req.body.studentId;
         if (!studentId) {
-            // Find student by userId
-            // @ts-ignore
-            const userId = req.user?.id;
+            const userId = (req as any).user?.id;
             const student = await prisma.student.findUnique({ where: { userId } });
             if (!student) return res.status(403).json({ message: "Chỉ sinh viên mới được đăng ký môn học" });
             studentId = student.id;
@@ -311,12 +433,10 @@ export const enrollClass = async (req: Request, res: Response) => {
 
 export const unenrollClass = async (req: Request, res: Response) => {
     try {
-        const { id } = req.params; // classId
-        
+        const { id } = req.params;
         let studentId = req.body.studentId;
         if (!studentId) {
-            // @ts-ignore
-            const userId = req.user?.id;
+            const userId = (req as any).user?.id;
             const student = await prisma.student.findUnique({ where: { userId } });
             if (!student) return res.status(403).json({ message: "Chỉ sinh viên mới được rút môn học" });
             studentId = student.id;
@@ -362,10 +482,168 @@ export const updateClassTeacher = async (req: Request, res: Response) => {
     }
 };
 
-export const autoAssignTeachersToAllClasses = async (_req: Request, res: Response) => {
+export const autoAssignTeachersToAllClasses = async (req: Request, res: Response) => {
     try {
-        const result = await academicService.autoAssignTeachersToAllClasses();
-        return res.status(200).json({ message: `Đã tự động phân công Giảng viên cho ${result.updatedCount} lớp học phần!`, data: result });
+        const parsed = validation.autoAssignTeachersSchema.safeParse(req.body || {});
+        if (!parsed.success) return res.status(400).json({ message: "Invalid data", errors: parsed.error.flatten() });
+
+        const result = await academicService.autoAssignTeachersToAllClasses({
+            academicYear: parsed.data.academicYear,
+            semester: parsed.data.semester,
+            departmentId: parsed.data.departmentId,
+            statusAfterAssign: "DRAFT",
+        });
+        return res.status(200).json({
+            message: `Đã tự động phân công Giảng viên cho ${result.assignedCount}/${result.totalProcessed} lớp học phần!`,
+            data: result
+        });
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message });
+    }
+};
+
+// =============================================================================
+// TẦNG 2a — TRƯỞNG BỘ MÔN (HEAD_OF_DEPARTMENT)
+// =============================================================================
+
+export const getDepartmentClasses = async (req: Request, res: Response) => {
+    try {
+        const departmentId = (req as any).user?.teacher?.departmentId;
+        if (!departmentId) return res.status(400).json({ message: "Tài khoản Trưởng bộ môn chưa được gắn Bộ môn" });
+
+        const { academicYear, semester, assignmentStatus } = req.query;
+        const classes = await academicService.getDepartmentClasses(departmentId, {
+            academicYear: academicYear as string | undefined,
+            semester: semester ? parseInt(semester as string, 10) : undefined,
+            assignmentStatus: assignmentStatus as string | undefined,
+        });
+        return res.status(200).json({ message: "Success", data: classes });
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message });
+    }
+};
+
+export const assignDepartmentClassTeacher = async (req: Request, res: Response) => {
+    try {
+        const departmentId = (req as any).user?.teacher?.departmentId;
+        if (!departmentId) return res.status(400).json({ message: "Tài khoản Trưởng bộ môn chưa được gắn Bộ môn" });
+
+        const classId = req.params.id as string;
+        const teacherId = req.body.teacherId as string;
+        if (!teacherId) return res.status(400).json({ message: "teacherId is required" });
+
+        const result = await academicService.assignTeacherToDepartmentClass(departmentId, classId, teacherId);
+        return res.status(200).json({
+            message: result.warning ? `Phân công thành công (${result.warning})` : "Phân công giảng viên thành công",
+            data: result
+        });
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message });
+    }
+};
+
+export const bulkAssignDepartmentClasses = async (req: Request, res: Response) => {
+    try {
+        const departmentId = (req as any).user?.teacher?.departmentId;
+        if (!departmentId) return res.status(400).json({ message: "Tài khoản Trưởng bộ môn chưa được gắn Bộ môn" });
+
+        const parsed = validation.departmentBulkAssignSchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ message: "Invalid data", errors: parsed.error.flatten() });
+
+        const result = await academicService.bulkAssignDepartmentClasses(departmentId, parsed.data.assignments);
+        return res.status(200).json({ message: "Bulk assignment completed", data: result });
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message });
+    }
+};
+
+export const autoAssignDepartmentClasses = async (req: Request, res: Response) => {
+    try {
+        const departmentId = (req as any).user?.teacher?.departmentId;
+        if (!departmentId) return res.status(400).json({ message: "Tài khoản Trưởng bộ môn chưa được gắn Bộ môn" });
+
+        const { academicYear, semester } = req.body || {};
+        const result = await academicService.autoAssignTeachersToAllClasses({
+            academicYear,
+            semester: semester !== undefined ? Number(semester) : undefined,
+            departmentId,
+            statusAfterAssign: "DRAFT",
+        });
+        return res.status(200).json({
+            message: `Bộ môn đã tự động phân công ${result.assignedCount}/${result.totalProcessed} lớp học phần`,
+            data: result
+        });
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message });
+    }
+};
+
+export const submitDepartmentApproval = async (req: Request, res: Response) => {
+    try {
+        const departmentId = (req as any).user?.teacher?.departmentId;
+        if (!departmentId) return res.status(400).json({ message: "Tài khoản Trưởng bộ môn chưa được gắn Bộ môn" });
+
+        const parsed = validation.submitApprovalSchema.safeParse(req.body || {});
+        if (!parsed.success) return res.status(400).json({ message: "Invalid data", errors: parsed.error.flatten() });
+
+        const result = await academicService.submitDepartmentApproval(departmentId, parsed.data);
+        return res.status(200).json({ message: result.message, data: result });
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message });
+    }
+};
+
+// =============================================================================
+// TẦNG 2b — TRƯỞNG KHOA / PHÓ KHOA (DEAN / VICE_DEAN)
+// =============================================================================
+
+export const getFacultyTeachingPlans = async (req: Request, res: Response) => {
+    try {
+        const facultyId = (req as any).user?.teacher?.facultyId;
+        if (!facultyId) return res.status(400).json({ message: "Tài khoản Lãnh đạo Khoa chưa được gắn Khoa" });
+
+        const { departmentId, academicYear, semester, assignmentStatus } = req.query;
+        const plans = await academicService.getFacultyTeachingPlans(facultyId, {
+            departmentId: departmentId as string | undefined,
+            academicYear: academicYear as string | undefined,
+            semester: semester ? parseInt(semester as string, 10) : undefined,
+            assignmentStatus: assignmentStatus as string | undefined,
+        });
+        return res.status(200).json({ message: "Success", data: plans });
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message });
+    }
+};
+
+export const approveFacultyTeachingPlans = async (req: Request, res: Response) => {
+    try {
+        const teacher = (req as any).user?.teacher;
+        if (!teacher?.facultyId) return res.status(400).json({ message: "Tài khoản Lãnh đạo Khoa chưa được gắn Khoa" });
+
+        const parsed = validation.facultyApprovePlansSchema.safeParse(req.body || {});
+        if (!parsed.success) return res.status(400).json({ message: "Invalid data", errors: parsed.error.flatten() });
+
+        const result = await academicService.approveFacultyTeachingPlans(teacher.facultyId, teacher.id, parsed.data);
+        return res.status(200).json({ message: result.message, data: result });
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message });
+    }
+};
+
+export const rejectFacultyTeachingPlans = async (req: Request, res: Response) => {
+    try {
+        const facultyId = (req as any).user?.teacher?.facultyId;
+        if (!facultyId) return res.status(400).json({ message: "Tài khoản Lãnh đạo Khoa chưa được gắn Khoa" });
+
+        const parsed = validation.facultyRejectPlansSchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ message: "Invalid data", errors: parsed.error.flatten() });
+
+        const result = await academicService.rejectFacultyTeachingPlans(
+            facultyId,
+            parsed.data.classIds,
+            parsed.data.reason
+        );
+        return res.status(200).json({ message: result.message, data: result });
     } catch (error: any) {
         return res.status(400).json({ message: error.message });
     }

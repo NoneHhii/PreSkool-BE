@@ -1,9 +1,19 @@
 import prisma from "../../config/prisma";
 import { AttendanceStatus } from "@prisma/client";
 
-export const getMySchedule = async (teacherId: string, startDate?: string, endDate?: string) => {
-    const where: any = { class: { teacherId } };
-    
+export const getMySchedule = async (
+    teacherId: string,
+    startDate?: string,
+    endDate?: string,
+    includeTentative: boolean = false
+) => {
+    const classFilter: any = { teacherId };
+    if (!includeTentative) {
+        classFilter.assignmentStatus = "APPROVED";
+    }
+
+    const where: any = { class: classFilter };
+
     if (startDate && endDate) {
         where.date = {
             gte: new Date(startDate),
@@ -11,11 +21,17 @@ export const getMySchedule = async (teacherId: string, startDate?: string, endDa
         };
     }
 
-    return prisma.schedule.findMany({
+    const schedules = await prisma.schedule.findMany({
         where,
-        include: { class: { include: { course: true } } },
+        include: { class: { include: { course: true, department: true } } },
         orderBy: { date: 'asc' }
     });
+
+    return schedules.map((s) => ({
+        ...s,
+        isOfficial: s.class.assignmentStatus === "APPROVED",
+        scheduleLabel: s.class.assignmentStatus === "APPROVED" ? "Chính thức" : "Dự kiến",
+    }));
 };
 
 export const getAssignedClasses = async (teacherId: string) => {

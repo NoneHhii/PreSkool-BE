@@ -6,6 +6,30 @@ export const createFacultySchema = z.object({
     description: z.string().optional(),
 });
 
+export const updateFacultyLeadershipSchema = z.object({
+    deanId: z.string().uuid().nullable().optional(),
+    viceDeanId: z.string().uuid().nullable().optional(),
+});
+
+export const createDepartmentSchema = z.object({
+    code: z.string().min(2),
+    name: z.string().min(2),
+    description: z.string().optional(),
+    facultyId: z.string().uuid(),
+    headId: z.string().uuid().nullable().optional(),
+});
+
+export const updateDepartmentSchema = z.object({
+    code: z.string().min(2).optional(),
+    name: z.string().min(2).optional(),
+    description: z.string().nullable().optional(),
+    facultyId: z.string().uuid().optional(),
+});
+
+export const assignDepartmentHeadSchema = z.object({
+    headId: z.string().uuid().nullable(),
+});
+
 export const createMajorSchema = z.object({
     code: z.string().min(2),
     name: z.string().min(2),
@@ -17,7 +41,70 @@ export const createCourseSchema = z.object({
     name: z.string().min(2),
     credits: z.number().int().min(1),
     description: z.string().optional(),
+    departmentId: z.string().uuid().nullable().optional(),
     prerequisites: z.array(z.string().uuid()).optional(),
+});
+
+export const updateCourseSchema = z.object({
+    code: z.string().min(2).optional(),
+    name: z.string().min(2).optional(),
+    credits: z.number().int().min(1).optional(),
+    description: z.string().nullable().optional(),
+    departmentId: z.string().uuid().nullable().optional(),
+    prerequisites: z.array(z.string().uuid()).optional(),
+});
+
+export const updateTeacherSchema = z.object({
+    facultyId: z.string().uuid().nullable().optional(),
+    departmentId: z.string().uuid().nullable().optional(),
+    academicDegree: z.enum(["BACHELOR", "MASTER", "PHD", "ASSOC_PROF", "PROFESSOR"]).optional(),
+    position: z.enum(["LECTURER", "HEAD_OF_DEPARTMENT", "VICE_DEAN", "DEAN"]).optional(),
+    contractType: z.enum(["FULL_TIME", "VISITING"]).optional(),
+    maxTeachingHours: z.number().int().min(1).optional(),
+    specialization: z.string().nullable().optional(),
+    status: z.string().optional(),
+    fullName: z.string().min(2).optional(),
+    phone: z.string().nullable().optional(),
+});
+
+export const updateTeacherQualifiedCoursesSchema = z.object({
+    courseIds: z.array(z.string().uuid()),
+});
+
+export const assignClassesDepartmentSchema = z.object({
+    classIds: z.array(z.string().uuid()).min(1),
+    departmentId: z.string().uuid(),
+});
+
+export const autoAssignTeachersSchema = z.object({
+    academicYear: z.string().optional(),
+    semester: z.number().int().min(1).max(3).optional(),
+    departmentId: z.string().uuid().optional(),
+});
+
+export const departmentBulkAssignSchema = z.object({
+    assignments: z.array(z.object({
+        classId: z.string().uuid(),
+        teacherId: z.string().uuid(),
+    })).min(1),
+});
+
+export const submitApprovalSchema = z.object({
+    classIds: z.array(z.string().uuid()).optional(),
+    academicYear: z.string().optional(),
+    semester: z.number().int().min(1).max(3).optional(),
+});
+
+export const facultyApprovePlansSchema = z.object({
+    classIds: z.array(z.string().uuid()).optional(),
+    departmentId: z.string().uuid().optional(),
+    academicYear: z.string().optional(),
+    semester: z.number().int().min(1).max(3).optional(),
+});
+
+export const facultyRejectPlansSchema = z.object({
+    classIds: z.array(z.string().uuid()).min(1),
+    reason: z.string().min(3),
 });
 
 export const autoAssignClassesSchema = z.object({
@@ -26,6 +113,7 @@ export const autoAssignClassesSchema = z.object({
     semester: z.number().int().min(1).max(3),
     studentIds: z.array(z.string().uuid()).min(1),
     numberOfClasses: z.number().int().min(1),
+    teacherId: z.string().uuid().optional(),
 });
 
 export const createHomeroomClassSchema = z.object({
@@ -44,6 +132,7 @@ export const createClassSchema = z.object({
     code: z.string().min(2),
     courseId: z.string().uuid(),
     teacherId: z.string().uuid().optional(),
+    departmentId: z.string().uuid().optional(),
     academicYear: z.string().min(4),
     semester: z.number().int().min(1).max(3),
 });

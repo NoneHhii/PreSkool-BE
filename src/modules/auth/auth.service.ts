@@ -36,7 +36,12 @@ export const login = async (
         include: {
             profile: true,
             student: true,
-            teacher: true
+            teacher: {
+                include: {
+                    faculty: { select: { id: true, code: true, name: true } },
+                    department: { select: { id: true, code: true, name: true } },
+                }
+            }
         },
     });
 

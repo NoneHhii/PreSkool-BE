@@ -1,6 +1,6 @@
-import { date, email } from "zod";
 import prisma from "../../config/prisma.ts";
 import { hashPassword, comparePassword } from "../../utils/password.ts";
+import type { AcademicDegree, ContractType, TeacherPosition } from "@prisma/client";
 
 interface createUserInput {
     username: string;
@@ -14,97 +14,100 @@ interface createUserInput {
 
     teacherCode?: string;
     specialization?: string;
+    facultyId?: string;
+    departmentId?: string;
+    academicDegree?: AcademicDegree;
+    position?: TeacherPosition;
+    contractType?: ContractType;
+    maxTeachingHours?: number;
 }
 
-export const createUser = async (
-    data: createUserInput
-) => {
-    const existingUser =
-        await prisma.user.findFirst({
-            where: {
-                OR: [
-                    {
-                        username: data.username
-                    },
-                    {
-                        email: data.email
-                    },
-                ],
-            },
-        });
+export const createUser = async (data: createUserInput) => {
+    const existingUser = await prisma.user.findFirst({
+        where: {
+            OR: [
+                { username: data.username },
+                { email: data.email },
+            ],
+        },
+    });
 
     if (existingUser) {
-        throw new Error(
-            "Username or email already exists"
-        );
+        throw new Error("Username or email already exists");
     }
 
     if (data.role === "STUDENT" && !data.studentCode) {
-        throw new Error(
-            "studentCode is required for student"
-        );
+        throw new Error("studentCode is required for student");
     }
 
     if (data.role === "TEACHER" && !data.teacherCode) {
-        throw new Error(
-            "teacherCode is required for teacher"
-        );
-    };
+        throw new Error("teacherCode is required for teacher");
+    }
+
+    if (data.role === "TEACHER" && data.departmentId) {
+        const dept = await prisma.department.findUnique({ where: { id: data.departmentId } });
+        if (!dept) throw new Error("Department not found");
+        if (data.facultyId && dept.facultyId !== data.facultyId) {
+            throw new Error("Department does not belong to the specified faculty");
+        }
+        if (!data.facultyId) data.facultyId = dept.facultyId;
+    }
 
     const passwordHash = await hashPassword(data.password);
 
-    const user = await prisma.$transaction(
-        async (tx: any) => {
-            const newUser = await tx.user.create({
-                data: {
-                    username: data.username,
-                    email: data.email,
-                    passwordHash,
-                    role: data.role,
-                },
-            });
+    const user = await prisma.$transaction(async (tx: any) => {
+        const newUser = await tx.user.create({
+            data: {
+                username: data.username,
+                email: data.email,
+                passwordHash,
+                role: data.role,
+            },
+        });
 
-            await tx.userProfile.create({
+        await tx.userProfile.create({
+            data: {
+                userId: newUser.id,
+                fullName: data.fullName,
+                phone: data.phone,
+            },
+        });
+
+        if (data.role === "STUDENT") {
+            await tx.student.create({
                 data: {
                     userId: newUser.id,
-                    fullName: data.fullName,
-                    phone: data.phone,
+                    studentCode: data.studentCode!,
                 },
             });
-
-            if (data.role === "STUDENT") {
-                await tx.student.create({
-                    data: {
-                        userId: newUser.id,
-                        studentCode:
-                            data.studentCode!,
-                    },
-                });
-            }
-
-            if (data.role === "TEACHER") {
-                await tx.teacher.create({
-                    data: {
-                        userId: newUser.id,
-                        teacherCode:
-                            data.teacherCode!,
-                        specialization:
-                            data.specialization,
-                    },
-                });
-            }
-
-            return newUser;
         }
-    );
+
+        if (data.role === "TEACHER") {
+            await tx.teacher.create({
+                data: {
+                    userId: newUser.id,
+                    teacherCode: data.teacherCode!,
+                    specialization: data.specialization,
+                    facultyId: data.facultyId,
+                    departmentId: data.departmentId,
+                    academicDegree: data.academicDegree ?? "MASTER",
+                    position: data.position ?? "LECTURER",
+                    contractType: data.contractType ?? "FULL_TIME",
+                    maxTeachingHours: data.maxTeachingHours ?? 270,
+                },
+            });
+        }
+
+        return newUser;
+    });
 
     return {
         id: user.id,
         username: user.username,
         email: user.email,
-        role: user.role
+        role: user.role,
     };
-}
+};
 
 export const getMyProfile = async (userId: string) => {
     const user = await prisma.user.findUnique({
@@ -112,7 +115,17 @@ export const getMyProfile = async (userId: string) => {
         include: {
             profile: true,
             student: true,
-            teacher: true,
+            teacher: {
+                include: {
+                    faculty: { select: { id: true, code: true, name: true } },
+                    department: { select: { id: true, code: true, name: true } },
+                    qualifiedCourses: {
+                        include: {
+                            course: { select: { id: true, code: true, name: true, credits: true } }
+                        }
+                    }
+                }
+            },
         },
     });
 
@@ -120,13 +133,11 @@ export const getMyProfile = async (userId: string) => {
         throw new Error("User not found");
     }
 
-    // Exclude passwordHash from response
     const { passwordHash, ...userWithoutPassword } = user;
     return userWithoutPassword;
 };
 
 export const updateMyProfile = async (userId: string, data: any) => {
-    // We only update the profile table
     const profile = await prisma.userProfile.update({
         where: { userId },
         data: {

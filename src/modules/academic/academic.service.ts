@@ -1,15 +1,240 @@
 import prisma from "../../config/prisma.ts";
 
+const HOURS_PER_CREDIT = 15;
+
 // Faculty
 export const getFaculties = async () => {
     return prisma.faculty.findMany({
-        include: { majors: true }
+        include: {
+            majors: true,
+            dean: { include: { user: { include: { profile: true } } } },
+            viceDean: { include: { user: { include: { profile: true } } } },
+            departments: {
+                include: {
+                    head: { include: { user: { include: { profile: true } } } },
+                    _count: { select: { teachers: true, courses: true } }
+                },
+                orderBy: { code: "asc" }
+            },
+            _count: { select: { teachers: true, departments: true } }
+        },
+        orderBy: { code: "asc" }
     });
 };
 
 export const createFaculty = async (data: any) => {
     return prisma.faculty.create({
         data,
+    });
+};
+
+export const updateFacultyLeadership = async (
+    facultyId: string,
+    data: { deanId?: string | null; viceDeanId?: string | null }
+) => {
+    const faculty = await prisma.faculty.findUnique({ where: { id: facultyId } });
+    if (!faculty) throw new Error("Faculty not found");
+
+    return prisma.$transaction(async (tx) => {
+        if (data.deanId !== undefined) {
+            if (faculty.deanId && faculty.deanId !== data.deanId && faculty.viceDeanId !== faculty.deanId) {
+                await tx.teacher.update({
+                    where: { id: faculty.deanId },
+                    data: { position: "LECTURER" }
+                });
+            }
+            if (data.deanId !== null) {
+                const newDean = await tx.teacher.findUnique({ where: { id: data.deanId } });
+                if (!newDean) throw new Error("Giảng viên được chỉ định làm Trưởng khoa không tồn tại");
+                if (newDean.facultyId && newDean.facultyId !== facultyId) {
+                    throw new Error("Giảng viên phải thuộc đúng Khoa này mới có thể bổ nhiệm Trưởng khoa");
+                }
+                await tx.faculty.updateMany({
+                    where: { deanId: data.deanId, id: { not: facultyId } },
+                    data: { deanId: null }
+                });
+                await tx.teacher.update({
+                    where: { id: data.deanId },
+                    data: { facultyId, position: "DEAN" }
+                });
+            }
+        }
+
+        if (data.viceDeanId !== undefined) {
+            if (faculty.viceDeanId && faculty.viceDeanId !== data.viceDeanId && faculty.deanId !== faculty.viceDeanId) {
+                await tx.teacher.update({
+                    where: { id: faculty.viceDeanId },
+                    data: { position: "LECTURER" }
+                });
+            }
+            if (data.viceDeanId !== null) {
+                const newVice = await tx.teacher.findUnique({ where: { id: data.viceDeanId } });
+                if (!newVice) throw new Error("Giảng viên được chỉ định làm Phó khoa không tồn tại");
+                if (newVice.facultyId && newVice.facultyId !== facultyId) {
+                    throw new Error("Giảng viên phải thuộc đúng Khoa này mới có thể bổ nhiệm Phó khoa");
+                }
+                await tx.faculty.updateMany({
+                    where: { viceDeanId: data.viceDeanId, id: { not: facultyId } },
+                    data: { viceDeanId: null }
+                });
+                await tx.teacher.update({
+                    where: { id: data.viceDeanId },
+                    data: { facultyId, position: "VICE_DEAN" }
+                });
+            }
+        }
+
+        return tx.faculty.update({
+            where: { id: facultyId },
+            data: {
+                deanId: data.deanId !== undefined ? data.deanId : undefined,
+                viceDeanId: data.viceDeanId !== undefined ? data.viceDeanId : undefined,
+            },
+            include: {
+                dean: { include: { user: { include: { profile: true } } } },
+                viceDean: { include: { user: { include: { profile: true } } } },
+            }
+        });
+    });
+};
+
+// Department (Bộ môn)
+export const getDepartments = async (facultyId?: string) => {
+    return prisma.department.findMany({
+        where: facultyId ? { facultyId } : undefined,
+        include: {
+            faculty: { select: { id: true, code: true, name: true } },
+            head: {
+                include: {
+                    user: { select: { id: true, email: true, profile: { select: { fullName: true, phone: true } } } }
+                }
+            },
+            _count: { select: { teachers: true, courses: true, classes: true } }
+        },
+        orderBy: { code: "asc" }
+    });
+};
+
+export const createDepartment = async (data: {
+    code: string;
+    name: string;
+    description?: string;
+    facultyId: string;
+    headId?: string | null;
+}) => {
+    const faculty = await prisma.faculty.findUnique({ where: { id: data.facultyId } });
+    if (!faculty) throw new Error("Faculty not found");
+
+    return prisma.$transaction(async (tx) => {
+        if (data.headId) {
+            const teacher = await tx.teacher.findUnique({ where: { id: data.headId } });
+            if (!teacher) throw new Error("Teacher for headId not found");
+            if (teacher.facultyId && teacher.facultyId !== data.facultyId) {
+                throw new Error("Giảng viên không thuộc Khoa của Bộ môn này");
+            }
+        }
+
+        const dept = await tx.department.create({
+            data: {
+                code: data.code,
+                name: data.name,
+                description: data.description,
+                facultyId: data.facultyId,
+                headId: data.headId ?? null,
+            }
+        });
+
+        if (data.headId) {
+            await tx.teacher.update({
+                where: { id: data.headId },
+                data: {
+                    facultyId: data.facultyId,
+                    departmentId: dept.id,
+                    position: "HEAD_OF_DEPARTMENT"
+                }
+            });
+        }
+
+        return dept;
+    });
+};
+
+export const updateDepartment = async (id: string, data: any) => {
+    if (data.facultyId) {
+        const faculty = await prisma.faculty.findUnique({ where: { id: data.facultyId } });
+        if (!faculty) throw new Error("Faculty not found");
+    }
+    return prisma.department.update({
+        where: { id },
+        data,
+        include: {
+            faculty: true,
+            head: { include: { user: { include: { profile: true } } } }
+        }
+    });
+};
+
+export const deleteDepartment = async (id: string) => {
+    const dept = await prisma.department.findUnique({
+        where: { id },
+        include: { _count: { select: { teachers: true, courses: true, classes: true } } }
+    });
+    if (!dept) throw new Error("Department not found");
+    if (dept._count.teachers > 0 || dept._count.courses > 0 || dept._count.classes > 0) {
+        throw new Error("Không thể xóa Bộ môn đang có Giảng viên, Môn học hoặc Lớp học phần trực thuộc");
+    }
+    return prisma.department.delete({ where: { id } });
+};
+
+export const assignDepartmentHead = async (departmentId: string, headId: string | null) => {
+    const dept = await prisma.department.findUnique({ where: { id: departmentId } });
+    if (!dept) throw new Error("Department not found");
+
+    return prisma.$transaction(async (tx) => {
+        if (headId) {
+            const teacher = await tx.teacher.findUnique({ where: { id: headId } });
+            if (!teacher) throw new Error("Teacher not found");
+            if (teacher.facultyId && teacher.facultyId !== dept.facultyId) {
+                throw new Error("Giảng viên không thuộc Khoa của Bộ môn này");
+            }
+            if (teacher.departmentId && teacher.departmentId !== dept.id) {
+                throw new Error("Giảng viên phải thuộc đúng Bộ môn này trước khi bổ nhiệm Trưởng bộ môn");
+            }
+        }
+
+        if (dept.headId && dept.headId !== headId) {
+            const oldHead = await tx.teacher.findUnique({ where: { id: dept.headId } });
+            if (oldHead && oldHead.position === "HEAD_OF_DEPARTMENT") {
+                await tx.teacher.update({
+                    where: { id: dept.headId },
+                    data: { position: "LECTURER" }
+                });
+            }
+        }
+
+        if (headId) {
+            await tx.department.updateMany({
+                where: { headId, id: { not: departmentId } },
+                data: { headId: null }
+            });
+            await tx.teacher.update({
+                where: { id: headId },
+                data: {
+                    facultyId: dept.facultyId,
+                    departmentId: dept.id,
+                    position: "HEAD_OF_DEPARTMENT"
+                }
+            });
+        }
+
+        return tx.department.update({
+            where: { id: departmentId },
+            data: { headId },
+            include: {
+                faculty: true,
+                head: { include: { user: { include: { profile: true } } } }
+            }
+        });
     });
 };
 
@@ -29,12 +254,19 @@ export const createMajor = async (data: any) => {
 // Course
 export const getCourses = async () => {
     return prisma.course.findMany({
-        include: { prerequisites: true }
+        include: {
+            prerequisites: true,
+            department: { include: { faculty: true } }
+        }
     });
 };
 
 export const createCourse = async (data: any) => {
     const { prerequisites, ...courseData } = data;
+    if (courseData.departmentId) {
+        const dept = await prisma.department.findUnique({ where: { id: courseData.departmentId } });
+        if (!dept) throw new Error("Department not found");
+    }
     return prisma.course.create({
         data: {
             ...courseData,
@@ -42,6 +274,25 @@ export const createCourse = async (data: any) => {
                 connect: prerequisites.map((id: string) => ({ id }))
             } : undefined
         },
+        include: { department: true }
+    });
+};
+
+export const updateCourse = async (id: string, data: any) => {
+    const { prerequisites, ...courseData } = data;
+    if (courseData.departmentId) {
+        const dept = await prisma.department.findUnique({ where: { id: courseData.departmentId } });
+        if (!dept) throw new Error("Department not found");
+    }
+    return prisma.course.update({
+        where: { id },
+        data: {
+            ...courseData,
+            prerequisites: prerequisites ? {
+                set: prerequisites.map((pid: string) => ({ id: pid }))
+            } : undefined
+        },
+        include: { department: true, prerequisites: true }
     });
 };
 
@@ -50,7 +301,11 @@ export const getClasses = async () => {
     return prisma.class.findMany({
         include: {
             course: true,
+            department: { include: { faculty: true } },
             teacher: {
+                include: { user: { include: { profile: true } } }
+            },
+            approvedBy: {
                 include: { user: { include: { profile: true } } }
             },
             students: {
@@ -61,9 +316,36 @@ export const getClasses = async () => {
 };
 
 export const createClass = async (data: any) => {
+    const course = await prisma.course.findUnique({ where: { id: data.courseId } });
+    if (!course) throw new Error("Course not found");
+
+    const departmentId = data.departmentId ?? course.departmentId ?? null;
+    const assignmentStatus = data.teacherId ? "DRAFT" : "UNASSIGNED";
+
     return prisma.class.create({
-        data,
+        data: {
+            ...data,
+            departmentId,
+            assignmentStatus,
+        },
+        include: { course: true, department: true }
     });
+};
+
+export const assignClassesToDepartment = async (classIds: string[], departmentId: string) => {
+    const dept = await prisma.department.findUnique({ where: { id: departmentId } });
+    if (!dept) throw new Error("Department not found");
+
+    const updated = await prisma.class.updateMany({
+        where: { id: { in: classIds } },
+        data: { departmentId }
+    });
+
+    return {
+        message: `Đã chuyển ${updated.count} lớp học phần về Bộ môn ${dept.name}`,
+        updatedCount: updated.count,
+        department: dept
+    };
 };
 
 export const assignStudentsToClass = async (classId: string, studentIds: string[]) => {
@@ -81,41 +363,62 @@ export const assignStudentsToClass = async (classId: string, studentIds: string[
 };
 
 // Schedule
-export const getSchedule = async (userId: string, role: string) => {
+export const getSchedule = async (userId: string, role: string, includeTentative: boolean = false) => {
     // If student, get schedule of their classes
     if (role === "STUDENT") {
         const student = await prisma.student.findUnique({ where: { userId } });
         if (!student) throw new Error("Student not found");
         
         const classStudents = await prisma.classStudent.findMany({
-            where: { studentId: student.id },
+            where: { studentId: student.id, registrationStatus: "ENROLLED" },
             select: { classId: true }
         });
         
         const classIds = classStudents.map((cs: { classId: string }) => cs.classId);
+        const classWhere: any = { id: { in: classIds } };
+        if (!includeTentative) {
+            classWhere.assignmentStatus = "APPROVED";
+        }
         
-        return prisma.schedule.findMany({
-            where: { classId: { in: classIds } },
-            include: { class: { include: { course: true } } },
+        const schedules = await prisma.schedule.findMany({
+            where: { class: classWhere },
+            include: { class: { include: { course: true, department: true } } },
             orderBy: { date: 'asc' }
         });
+
+        return schedules.map(s => ({
+            ...s,
+            isOfficial: s.class.assignmentStatus === "APPROVED",
+            scheduleLabel: s.class.assignmentStatus === "APPROVED" ? "Chính thức" : "Dự kiến"
+        }));
     }
     
     // If teacher, get schedule of classes they teach
     if (role === "TEACHER") {
         const teacher = await prisma.teacher.findUnique({ where: { userId } });
         if (!teacher) throw new Error("Teacher not found");
+
+        const classWhere: any = { teacherId: teacher.id };
+        if (!includeTentative) {
+            classWhere.assignmentStatus = "APPROVED";
+        }
         
-        return prisma.schedule.findMany({
-            where: { class: { teacherId: teacher.id } },
-            include: { class: { include: { course: true } } },
+        const schedules = await prisma.schedule.findMany({
+            where: { class: classWhere },
+            include: { class: { include: { course: true, department: true } } },
             orderBy: { date: 'asc' }
         });
+
+        return schedules.map(s => ({
+            ...s,
+            isOfficial: s.class.assignmentStatus === "APPROVED",
+            scheduleLabel: s.class.assignmentStatus === "APPROVED" ? "Chính thức" : "Dự kiến"
+        }));
     }
     
-    // If admin, return all or require specific filters. Returning all for now.
+    // If admin, return all
     return prisma.schedule.findMany({
-        include: { class: { include: { course: true } } },
+        include: { class: { include: { course: true, department: true } } },
         orderBy: { date: 'asc' }
     });
 };
@@ -190,15 +493,152 @@ export const getStudents = async (homeroomClassId?: string) => {
     });
 };
 
-export const getTeachers = async () => {
-    return prisma.teacher.findMany({
+export const getTeachers = async (query?: {
+    facultyId?: string;
+    departmentId?: string;
+    position?: string;
+    contractType?: string;
+    academicDegree?: string;
+    search?: string;
+    academicYear?: string;
+    semester?: number;
+}) => {
+    const where: any = {};
+    if (query?.facultyId) where.facultyId = query.facultyId;
+    if (query?.departmentId) where.departmentId = query.departmentId;
+    if (query?.position) where.position = query.position;
+    if (query?.contractType) where.contractType = query.contractType;
+    if (query?.academicDegree) where.academicDegree = query.academicDegree;
+    if (query?.search) {
+        where.OR = [
+            { teacherCode: { contains: query.search, mode: "insensitive" } },
+            { user: { email: { contains: query.search, mode: "insensitive" } } },
+            { user: { profile: { fullName: { contains: query.search, mode: "insensitive" } } } },
+        ];
+    }
+
+    const classWhere: any = {
+        assignmentStatus: { not: "REJECTED" }
+    };
+    if (query?.academicYear) classWhere.academicYear = query.academicYear;
+    if (query?.semester !== undefined && !isNaN(query.semester)) classWhere.semester = query.semester;
+
+    const teachers = await prisma.teacher.findMany({
+        where,
         include: {
             user: {
-                include: {
+                select: {
+                    id: true,
+                    username: true,
+                    email: true,
+                    status: true,
                     profile: true
                 }
+            },
+            faculty: { select: { id: true, code: true, name: true } },
+            department: { select: { id: true, code: true, name: true } },
+            qualifiedCourses: {
+                include: {
+                    course: { select: { id: true, code: true, name: true, credits: true } }
+                }
+            },
+            classes: {
+                where: classWhere,
+                include: {
+                    course: { select: { id: true, code: true, name: true, credits: true } }
+                }
             }
+        },
+        orderBy: { teacherCode: "asc" }
+    });
+
+    return teachers.map((t) => {
+        const assignedHours = t.classes.reduce(
+            (sum, cls) => sum + cls.course.credits * HOURS_PER_CREDIT,
+            0
+        );
+        return {
+            ...t,
+            assignedClassesCount: t.classes.length,
+            assignedHours,
+            remainingHours: Math.max(0, t.maxTeachingHours - assignedHours),
+            isOverloaded: assignedHours > t.maxTeachingHours
+        };
+    });
+};
+
+export const updateTeacher = async (teacherId: string, data: any) => {
+    const teacher = await prisma.teacher.findUnique({ where: { id: teacherId } });
+    if (!teacher) throw new Error("Teacher not found");
+
+    let resolvedFacultyId = data.facultyId !== undefined ? data.facultyId : teacher.facultyId;
+    if (data.departmentId) {
+        const dept = await prisma.department.findUnique({ where: { id: data.departmentId } });
+        if (!dept) throw new Error("Department not found");
+        if (data.facultyId && dept.facultyId !== data.facultyId) {
+            throw new Error("Bộ môn không thuộc Khoa được chọn");
         }
+        resolvedFacultyId = dept.facultyId;
+    }
+
+    return prisma.$transaction(async (tx) => {
+        if (data.fullName !== undefined || data.phone !== undefined) {
+            await tx.userProfile.update({
+                where: { userId: teacher.userId },
+                data: {
+                    fullName: data.fullName,
+                    phone: data.phone
+                }
+            });
+        }
+
+        if (data.status !== undefined) {
+            await tx.user.update({
+                where: { id: teacher.userId },
+                data: { status: data.status === "ACTIVE" ? "ACTIVE" : "INACTIVE" }
+            });
+        }
+
+        return tx.teacher.update({
+            where: { id: teacherId },
+            data: {
+                facultyId: resolvedFacultyId,
+                departmentId: data.departmentId !== undefined ? data.departmentId : undefined,
+                academicDegree: data.academicDegree,
+                position: data.position,
+                contractType: data.contractType,
+                maxTeachingHours: data.maxTeachingHours,
+                specialization: data.specialization,
+                status: data.status
+            },
+            include: {
+                user: { include: { profile: true } },
+                faculty: true,
+                department: true,
+                qualifiedCourses: { include: { course: true } }
+            }
+        });
+    });
+};
+
+export const updateTeacherQualifiedCourses = async (teacherId: string, courseIds: string[]) => {
+    const teacher = await prisma.teacher.findUnique({ where: { id: teacherId } });
+    if (!teacher) throw new Error("Teacher not found");
+
+    return prisma.$transaction(async (tx) => {
+        await tx.teacherQualifiedCourse.deleteMany({ where: { teacherId } });
+        if (courseIds.length > 0) {
+            await tx.teacherQualifiedCourse.createMany({
+                data: courseIds.map(courseId => ({ teacherId, courseId })),
+                skipDuplicates: true
+            });
+        }
+        return tx.teacher.findUnique({
+            where: { id: teacherId },
+            include: {
+                qualifiedCourses: { include: { course: true } }
+            }
+        });
     });
 };
 
@@ -259,22 +699,20 @@ export const autoAssignClasses = async (data: any) => {
     const createdClasses = [];
     let currentStudentIndex = 0;
 
-    const teachers = await prisma.teacher.findMany({
-        include: { user: { include: { profile: true } } }
-    });
-
     for (let i = 0; i < numberOfClasses; i++) {
         // Format index as 2 digits, e.g. 01, 02
         const classIndex = (existingClasses + i + 1).toString().padStart(2, '0');
         const classCode = `${course.code}${yearPrefix}${classIndex}`;
-        const assignedTeacherId = data.teacherId || (teachers.length > 0 ? teachers[i % teachers.length].id : undefined);
+        const assignedTeacherId = data.teacherId || undefined;
         
-        // 2. Create class
+        // 2. Create class inheriting course.departmentId and UNASSIGNED unless teacherId given
         const newClass = await prisma.class.create({
             data: {
                 code: classCode,
                 courseId,
+                departmentId: course.departmentId ?? null,
                 teacherId: assignedTeacherId,
+                assignmentStatus: assignedTeacherId ? "DRAFT" : "UNASSIGNED",
                 academicYear,
                 semester
             }
@@ -492,7 +930,6 @@ export const autoAssignHomerooms = async (data: {
                 for (let cIdx = 0; cIdx < curriculum.courses.length; cIdx++) {
                     const currCourse = curriculum.courses[cIdx];
                     const courseClassCode = `${currCourse.course.code}_${classCode}`;
-                    const assignedTeacherId = teachers.length > 0 ? teachers[(i + cIdx) % teachers.length].id : undefined;
                     let courseClass = await prisma.class.findUnique({ where: { code: courseClassCode } });
                     
                     if (!courseClass) {
@@ -500,7 +937,9 @@ export const autoAssignHomerooms = async (data: {
                             data: {
                                 code: courseClassCode,
                                 courseId: currCourse.courseId,
-                                teacherId: assignedTeacherId,
+                                departmentId: currCourse.course.departmentId ?? null,
+                                teacherId: null,
+                                assignmentStatus: "UNASSIGNED",
                                 academicYear,
                                 semester: 1,
                                 minCapacity: 20,
@@ -508,10 +947,10 @@ export const autoAssignHomerooms = async (data: {
                                 status: "OPEN"
                             }
                         });
-                    } else if (!courseClass.teacherId && assignedTeacherId) {
+                    } else if (!courseClass.departmentId && currCourse.course.departmentId) {
                         courseClass = await prisma.class.update({
                             where: { id: courseClass.id },
-                            data: { teacherId: assignedTeacherId }
+                            data: { departmentId: currCourse.course.departmentId }
                         });
                     }
                     classIdsToEnroll.push(courseClass.id);
@@ -999,9 +1438,14 @@ export const autoAssignAdvisorsToAllHomerooms = async () => {
 export const updateClassTeacher = async (id: string, teacherId: string) => {
     return prisma.class.update({
         where: { id },
-        data: { teacherId },
+        data: {
+            teacherId,
+            assignmentStatus: "DRAFT",
+            rejectionReason: null,
+        },
         include: {
             course: true,
+            department: true,
             teacher: {
                 include: { user: { include: { profile: true } } }
             }
@@ -1009,23 +1453,542 @@ export const updateClassTeacher = async (id: string, teacherId: string) => {
     });
 };
 
-export const autoAssignTeachersToAllClasses = async () => {
-    const classes = await prisma.class.findMany({
-        orderBy: { code: 'asc' }
-    });
-    const teachers = await prisma.teacher.findMany({
-        include: { user: { include: { profile: true } } }
-    });
-    if (teachers.length === 0) throw new Error("Chưa có giảng viên nào trong hệ thống");
+const formatScheduleSlotKey = (date: Date, shift: string) =>
+    `${date.toISOString().split("T")[0]}|${shift}`;
 
-    let updatedCount = 0;
-    for (let i = 0; i < classes.length; i++) {
-        const teacher = teachers[i % teachers.length];
-        await prisma.class.update({
-            where: { id: classes[i].id },
-            data: { teacherId: teacher.id }
-        });
-        updatedCount++;
+export const autoAssignTeachersToAllClasses = async (options?: {
+    academicYear?: string;
+    semester?: number;
+    departmentId?: string;
+    statusAfterAssign?: "DRAFT" | "APPROVED";
+}) => {
+    const statusAfterAssign = options?.statusAfterAssign ?? "DRAFT";
+
+    const targetWhere: any = {
+        OR: [
+            { teacherId: null },
+            { assignmentStatus: { in: ["UNASSIGNED", "REJECTED"] } }
+        ]
+    };
+    if (options?.academicYear) targetWhere.academicYear = options.academicYear;
+    if (options?.semester !== undefined && !isNaN(options.semester)) targetWhere.semester = options.semester;
+    if (options?.departmentId) {
+        targetWhere.AND = [
+            {
+                OR: [
+                    { departmentId: options.departmentId },
+                    { departmentId: null, course: { departmentId: options.departmentId } }
+                ]
+            }
+        ];
     }
-    return { success: true, updatedCount };
+
+    const [targetClasses, activeTeachers, committedClasses] = await Promise.all([
+        prisma.class.findMany({
+            where: targetWhere,
+            include: {
+                course: true,
+                schedules: true,
+            },
+            orderBy: { code: "asc" }
+        }),
+        prisma.teacher.findMany({
+            where: { status: "ACTIVE" },
+            include: {
+                user: { include: { profile: true } },
+                qualifiedCourses: true,
+            },
+            orderBy: { teacherCode: "asc" }
+        }),
+        prisma.class.findMany({
+            where: {
+                teacherId: { not: null },
+                assignmentStatus: { in: ["DRAFT", "PENDING_DEAN", "APPROVED"] },
+                ...(options?.academicYear ? { academicYear: options.academicYear } : {}),
+                ...(options?.semester !== undefined && !isNaN(options.semester) ? { semester: options.semester } : {}),
+            },
+            include: {
+                course: true,
+                schedules: true,
+            }
+        })
+    ]);
+
+    if (activeTeachers.length === 0) {
+        throw new Error("Chưa có giảng viên đang hoạt động nào trong hệ thống");
+    }
+
+    // Track teaching hours and busy schedule slots per (teacherId, academicYear, semester)
+    const hoursMap = new Map<string, number>();
+    const busySlotsMap = new Map<string, Set<string>>();
+
+    const termKey = (teacherId: string, year: string, sem: number) => `${teacherId}::${year}::${sem}`;
+
+    for (const c of committedClasses) {
+        if (!c.teacherId) continue;
+        const key = termKey(c.teacherId, c.academicYear, c.semester);
+        hoursMap.set(key, (hoursMap.get(key) ?? 0) + c.course.credits * HOURS_PER_CREDIT);
+        if (!busySlotsMap.has(key)) busySlotsMap.set(key, new Set());
+        const slotSet = busySlotsMap.get(key)!;
+        for (const s of c.schedules) {
+            slotSet.add(formatScheduleSlotKey(s.date, s.shift));
+        }
+    }
+
+    const assignedClasses: any[] = [];
+    const failedClasses: any[] = [];
+
+    for (const cls of targetClasses) {
+        const targetDeptId = cls.departmentId ?? cls.course.departmentId ?? null;
+        const clsHours = cls.course.credits * HOURS_PER_CREDIT;
+
+        // 1. Filter by department or qualifiedCourses
+        const specialistCandidates = activeTeachers.filter((t) => {
+            const matchDept = targetDeptId !== null && t.departmentId === targetDeptId;
+            const matchCourse = t.qualifiedCourses.some((qc) => qc.courseId === cls.courseId);
+            return matchDept || matchCourse;
+        });
+
+        if (specialistCandidates.length === 0) {
+            failedClasses.push({
+                classId: cls.id,
+                classCode: cls.code,
+                courseCode: cls.course.code,
+                courseName: cls.course.name,
+                reason: "Thiếu giảng viên đúng Bộ môn hoặc chuyên môn giảng dạy môn học này",
+            });
+            continue;
+        }
+
+        // 2. Filter by schedule conflict
+        const clsSlotKeys = cls.schedules.map((s) => formatScheduleSlotKey(s.date, s.shift));
+        const nonConflictCandidates = specialistCandidates.filter((t) => {
+            const key = termKey(t.id, cls.academicYear, cls.semester);
+            const busySlots = busySlotsMap.get(key);
+            if (!busySlots || clsSlotKeys.length === 0) return true;
+            return !clsSlotKeys.some((slot) => busySlots.has(slot));
+        });
+
+        if (nonConflictCandidates.length === 0) {
+            failedClasses.push({
+                classId: cls.id,
+                classCode: cls.code,
+                courseCode: cls.course.code,
+                courseName: cls.course.name,
+                reason: "Tất cả giảng viên chuyên môn đều bị trùng ca dạy",
+            });
+            continue;
+        }
+
+        // 3. Filter by maxTeachingHours
+        const withinHoursCandidates = nonConflictCandidates.filter((t) => {
+            const key = termKey(t.id, cls.academicYear, cls.semester);
+            const currentHours = hoursMap.get(key) ?? 0;
+            return currentHours + clsHours <= t.maxTeachingHours;
+        });
+
+        if (withinHoursCandidates.length === 0) {
+            failedClasses.push({
+                classId: cls.id,
+                classCode: cls.code,
+                courseCode: cls.course.code,
+                courseName: cls.course.name,
+                reason: "Tất cả giảng viên hợp lệ đều đã đạt/vượt định mức giờ chuẩn (maxTeachingHours)",
+            });
+            continue;
+        }
+
+        // 4. Prioritize FULL_TIME before VISITING, then load balance by lowest currentHours
+        withinHoursCandidates.sort((a, b) => {
+            const contractPriorityA = a.contractType === "FULL_TIME" ? 0 : 1;
+            const contractPriorityB = b.contractType === "FULL_TIME" ? 0 : 1;
+            if (contractPriorityA !== contractPriorityB) {
+                return contractPriorityA - contractPriorityB;
+            }
+            const hoursA = hoursMap.get(termKey(a.id, cls.academicYear, cls.semester)) ?? 0;
+            const hoursB = hoursMap.get(termKey(b.id, cls.academicYear, cls.semester)) ?? 0;
+            if (hoursA !== hoursB) return hoursA - hoursB;
+            return a.teacherCode.localeCompare(b.teacherCode);
+        });
+
+        const chosen = withinHoursCandidates[0];
+        const chosenKey = termKey(chosen.id, cls.academicYear, cls.semester);
+
+        await prisma.class.update({
+            where: { id: cls.id },
+            data: {
+                teacherId: chosen.id,
+                departmentId: targetDeptId,
+                assignmentStatus: statusAfterAssign,
+                rejectionReason: null,
+            }
+        });
+
+        // Update in-memory tracking
+        hoursMap.set(chosenKey, (hoursMap.get(chosenKey) ?? 0) + clsHours);
+        if (!busySlotsMap.has(chosenKey)) busySlotsMap.set(chosenKey, new Set());
+        const chosenSlots = busySlotsMap.get(chosenKey)!;
+        for (const slot of clsSlotKeys) chosenSlots.add(slot);
+
+        assignedClasses.push({
+            classId: cls.id,
+            classCode: cls.code,
+            courseName: cls.course.name,
+            teacherId: chosen.id,
+            teacherCode: chosen.teacherCode,
+            teacherName: chosen.user.profile?.fullName,
+            contractType: chosen.contractType,
+            addedHours: clsHours,
+            newTotalHours: hoursMap.get(chosenKey),
+            assignmentStatus: statusAfterAssign,
+        });
+    }
+
+    return {
+        success: true,
+        totalProcessed: targetClasses.length,
+        updatedCount: assignedClasses.length,
+        assignedCount: assignedClasses.length,
+        unassignedCount: failedClasses.length,
+        assignedClasses,
+        failedClasses,
+    };
+};
+
+// =============================================================================
+// TẦNG 2a — TRƯỞNG BỘ MÔN (HEAD_OF_DEPARTMENT)
+// =============================================================================
+
+export const getDepartmentClasses = async (
+    departmentId: string,
+    query?: { academicYear?: string; semester?: number; assignmentStatus?: string }
+) => {
+    const where: any = {
+        OR: [
+            { departmentId },
+            { departmentId: null, course: { departmentId } }
+        ]
+    };
+    if (query?.academicYear) where.academicYear = query.academicYear;
+    if (query?.semester !== undefined && !isNaN(query.semester)) where.semester = query.semester;
+    if (query?.assignmentStatus) where.assignmentStatus = query.assignmentStatus;
+
+    return prisma.class.findMany({
+        where,
+        include: {
+            course: true,
+            department: true,
+            teacher: { include: { user: { include: { profile: true } } } },
+            schedules: { orderBy: { date: "asc" } },
+            _count: { select: { students: true } }
+        },
+        orderBy: { code: "asc" }
+    });
+};
+
+export const assignTeacherToDepartmentClass = async (
+    departmentId: string,
+    classId: string,
+    teacherId: string
+) => {
+    const cls = await prisma.class.findUnique({
+        where: { id: classId },
+        include: { course: true, schedules: true }
+    });
+    if (!cls) throw new Error("Lớp học phần không tồn tại");
+
+    const effectiveDeptId = cls.departmentId ?? cls.course.departmentId;
+    if (effectiveDeptId !== departmentId) {
+        throw new Error("Lớp học phần này không thuộc Bộ môn của bạn");
+    }
+
+    if (cls.assignmentStatus === "APPROVED" || cls.assignmentStatus === "PENDING_DEAN") {
+        throw new Error(`Không thể sửa phân công khi lớp đang ở trạng thái ${cls.assignmentStatus}`);
+    }
+
+    const teacher = await prisma.teacher.findUnique({
+        where: { id: teacherId },
+        include: {
+            user: { include: { profile: true } },
+            qualifiedCourses: true,
+            classes: {
+                where: {
+                    id: { not: classId },
+                    academicYear: cls.academicYear,
+                    semester: cls.semester,
+                    assignmentStatus: { not: "REJECTED" }
+                },
+                include: { course: true, schedules: true }
+            }
+        }
+    });
+
+    if (!teacher) throw new Error("Giảng viên không tồn tại");
+    if (teacher.status !== "ACTIVE") throw new Error("Giảng viên hiện không ở trạng thái hoạt động");
+
+    const isQualified =
+        teacher.departmentId === departmentId ||
+        teacher.qualifiedCourses.some((qc) => qc.courseId === cls.courseId);
+
+    if (!isQualified) {
+        throw new Error("Giảng viên không thuộc Bộ môn và chưa có học phần này trong danh sách chuyên môn giảng dạy");
+    }
+
+    // Check schedule conflicts
+    const teacherBusySlots = new Map<string, string>();
+    for (const tc of teacher.classes) {
+        for (const s of tc.schedules) {
+            teacherBusySlots.set(formatScheduleSlotKey(s.date, s.shift), tc.code);
+        }
+    }
+
+    for (const s of cls.schedules) {
+        const key = formatScheduleSlotKey(s.date, s.shift);
+        const conflictClassCode = teacherBusySlots.get(key);
+        if (conflictClassCode) {
+            throw new Error(
+                `Trùng lịch giảng dạy với lớp ${conflictClassCode} vào ngày ${s.date.toISOString().split("T")[0]} (${s.shift})`
+            );
+        }
+    }
+
+    // Check teaching hours warning
+    const currentHours = teacher.classes.reduce(
+        (sum, c) => sum + c.course.credits * HOURS_PER_CREDIT,
+        0
+    );
+    const clsHours = cls.course.credits * HOURS_PER_CREDIT;
+    const newTotalHours = currentHours + clsHours;
+    const warning =
+        newTotalHours > teacher.maxTeachingHours
+            ? `Cảnh báo: Tổng giờ dạy của giảng viên (${newTotalHours} tiết) vượt quá định mức chuẩn (${teacher.maxTeachingHours} tiết)`
+            : null;
+
+    const updated = await prisma.class.update({
+        where: { id: classId },
+        data: {
+            teacherId,
+            departmentId: effectiveDeptId,
+            assignmentStatus: "DRAFT",
+            rejectionReason: null,
+        },
+        include: {
+            course: true,
+            department: true,
+            teacher: { include: { user: { include: { profile: true } } } }
+        }
+    });
+
+    return { class: updated, newTotalHours, maxTeachingHours: teacher.maxTeachingHours, warning };
+};
+
+export const bulkAssignDepartmentClasses = async (
+    departmentId: string,
+    assignments: { classId: string; teacherId: string }[]
+) => {
+    const results: any[] = [];
+    const errors: any[] = [];
+
+    for (const item of assignments) {
+        try {
+            const res = await assignTeacherToDepartmentClass(departmentId, item.classId, item.teacherId);
+            results.push({ classId: item.classId, ...res });
+        } catch (err: any) {
+            errors.push({ classId: item.classId, teacherId: item.teacherId, message: err.message });
+        }
+    }
+
+    return {
+        successCount: results.length,
+        failedCount: errors.length,
+        results,
+        errors,
+    };
+};
+
+export const submitDepartmentApproval = async (
+    departmentId: string,
+    options?: { classIds?: string[]; academicYear?: string; semester?: number }
+) => {
+    const where: any = {
+        OR: [
+            { departmentId },
+            { departmentId: null, course: { departmentId } }
+        ],
+        assignmentStatus: { in: ["DRAFT", "REJECTED"] },
+        teacherId: { not: null },
+    };
+
+    if (options?.classIds && options.classIds.length > 0) {
+        where.id = { in: options.classIds };
+    }
+    if (options?.academicYear) where.academicYear = options.academicYear;
+    if (options?.semester !== undefined && !isNaN(options.semester)) where.semester = options.semester;
+
+    const classesToSubmit = await prisma.class.findMany({ where, select: { id: true } });
+    if (classesToSubmit.length === 0) {
+        throw new Error("Không có lớp học phần hợp lệ (đã xếp GV ở trạng thái DRAFT/REJECTED) để trình Khoa duyệt");
+    }
+
+    const updated = await prisma.class.updateMany({
+        where: { id: { in: classesToSubmit.map((c) => c.id) } },
+        data: {
+            departmentId,
+            assignmentStatus: "PENDING_DEAN",
+            rejectionReason: null,
+        }
+    });
+
+    return {
+        message: `Đã trình ${updated.count} lớp học phần lên Trưởng Khoa phê duyệt`,
+        submittedCount: updated.count,
+    };
+};
+
+// =============================================================================
+// TẦNG 2b — TRƯỞNG KHOA / PHÓ KHOA (DEAN / VICE_DEAN)
+// =============================================================================
+
+export const getFacultyTeachingPlans = async (
+    facultyId: string,
+    query?: { departmentId?: string; academicYear?: string; semester?: number; assignmentStatus?: string }
+) => {
+    const where: any = {
+        OR: [
+            { department: { facultyId } },
+            { departmentId: null, course: { department: { facultyId } } }
+        ]
+    };
+
+    if (query?.departmentId) {
+        where.AND = [
+            {
+                OR: [
+                    { departmentId: query.departmentId },
+                    { departmentId: null, course: { departmentId: query.departmentId } }
+                ]
+            }
+        ];
+    }
+    if (query?.academicYear) where.academicYear = query.academicYear;
+    if (query?.semester !== undefined && !isNaN(query.semester)) where.semester = query.semester;
+    if (query?.assignmentStatus) where.assignmentStatus = query.assignmentStatus;
+
+    const classes = await prisma.class.findMany({
+        where,
+        include: {
+            course: { include: { department: true } },
+            department: true,
+            teacher: { include: { user: { include: { profile: true } } } },
+            approvedBy: { include: { user: { include: { profile: true } } } },
+            schedules: { orderBy: { date: "asc" } },
+            _count: { select: { students: true } }
+        },
+        orderBy: [{ department: { code: "asc" } }, { code: "asc" }]
+    });
+
+    const summaryByStatus: Record<string, number> = {
+        UNASSIGNED: 0,
+        DRAFT: 0,
+        PENDING_DEAN: 0,
+        APPROVED: 0,
+        REJECTED: 0,
+    };
+
+    for (const cls of classes) {
+        summaryByStatus[cls.assignmentStatus] = (summaryByStatus[cls.assignmentStatus] ?? 0) + 1;
+    }
+
+    return {
+        totalClasses: classes.length,
+        summaryByStatus,
+        classes,
+    };
+};
+
+export const approveFacultyTeachingPlans = async (
+    facultyId: string,
+    approverTeacherId: string,
+    options?: { classIds?: string[]; departmentId?: string; academicYear?: string; semester?: number }
+) => {
+    const where: any = {
+        assignmentStatus: "PENDING_DEAN",
+        teacherId: { not: null },
+        OR: [
+            { department: { facultyId } },
+            { departmentId: null, course: { department: { facultyId } } }
+        ]
+    };
+
+    if (options?.classIds && options.classIds.length > 0) {
+        where.id = { in: options.classIds };
+    }
+    if (options?.departmentId) {
+        where.AND = [
+            {
+                OR: [
+                    { departmentId: options.departmentId },
+                    { departmentId: null, course: { departmentId: options.departmentId } }
+                ]
+            }
+        ];
+    }
+    if (options?.academicYear) where.academicYear = options.academicYear;
+    if (options?.semester !== undefined && !isNaN(options.semester)) where.semester = options.semester;
+
+    const targetClasses = await prisma.class.findMany({ where, select: { id: true } });
+    if (targetClasses.length === 0) {
+        throw new Error("Không tìm thấy lớp học phần đang chờ duyệt (PENDING_DEAN) thuộc Khoa của bạn");
+    }
+
+    const result = await prisma.class.updateMany({
+        where: { id: { in: targetClasses.map((c) => c.id) } },
+        data: {
+            assignmentStatus: "APPROVED",
+            approvedById: approverTeacherId,
+            approvedAt: new Date(),
+            rejectionReason: null,
+        }
+    });
+
+    return {
+        message: `Đã phê duyệt chính thức ${result.count} lớp học phần`,
+        approvedCount: result.count,
+    };
+};
+
+export const rejectFacultyTeachingPlans = async (
+    facultyId: string,
+    classIds: string[],
+    reason: string
+) => {
+    const targetClasses = await prisma.class.findMany({
+        where: {
+            id: { in: classIds },
+            OR: [
+                { department: { facultyId } },
+                { departmentId: null, course: { department: { facultyId } } }
+            ]
+        },
+        select: { id: true }
+    });
+
+    if (targetClasses.length === 0) {
+        throw new Error("Không tìm thấy lớp học phần hợp lệ thuộc Khoa của bạn để trả lại");
+    }
+
+    const result = await prisma.class.updateMany({
+        where: { id: { in: targetClasses.map((c) => c.id) } },
+        data: {
+            assignmentStatus: "REJECTED",
+            rejectionReason: reason,
+            approvedById: null,
+            approvedAt: null,
+        }
+    });
+
+    return {
+        message: `Đã trả lại ${result.count} lớp học phần về Bộ môn kèm lý do`,
+        rejectedCount: result.count,
+    };
 };

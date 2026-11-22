@@ -100,6 +100,34 @@ enum AttendanceStatus {
   LATE
 }
 
+enum AcademicDegree {
+  BACHELOR
+  MASTER
+  PHD
+  ASSOC_PROF
+  PROFESSOR
+}
+
+enum TeacherPosition {
+  LECTURER
+  HEAD_OF_DEPARTMENT
+  VICE_DEAN
+  DEAN
+}
+
+enum ContractType {
+  FULL_TIME
+  VISITING
+}
+
+enum AssignmentApprovalStatus {
+  UNASSIGNED
+  DRAFT
+  PENDING_DEAN
+  APPROVED
+  REJECTED
+}
+
 // -----------------------------------------------------------------------------
 // CORE & USERS
 // -----------------------------------------------------------------------------
@@ -246,19 +274,32 @@ model Teacher {
   userId String @unique
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  teacherCode    String    @unique
-  specialization String?
-  hireDate       DateTime?
-  status         String    @default("ACTIVE")
+  teacherCode      String          @unique
+  specialization   String?
+  hireDate         DateTime?
+  status           String          @default("ACTIVE")
+  facultyId        String?
+  faculty          Faculty?        @relation("FacultyTeachers", fields: [facultyId], references: [id])
+  departmentId     String?
+  department       Department?     @relation("DepartmentTeachers", fields: [departmentId], references: [id])
+  academicDegree   AcademicDegree  @default(MASTER)
+  position         TeacherPosition @default(LECTURER)
+  contractType     ContractType    @default(FULL_TIME)
+  maxTeachingHours Int             @default(270)
 
   classes            Class[]
   homeroomClasses    HomeroomClass[]
   rescheduleRequests RescheduleRequest[]
-  appointments       OfficeHourAppointment[] @relation("TeacherInAppointment")
+  appointments       OfficeHourAppointment[]   @relation("TeacherInAppointment")
+  qualifiedCourses   TeacherQualifiedCourse[]
+  headedDepartment   Department?               @relation("DepartmentHead")
+  deanOfFaculty      Faculty?                  @relation("FacultyDean")
+  viceDeanOfFaculty  Faculty?                  @relation("FacultyViceDean")
+  approvedClasses    Class[]                   @relation("ApprovedClasses")
 }
 
 // -----------------------------------------------------------------------------
-// ACADEMIC STRUCTURE (Khoa, Ngành, Môn học, Lớp sinh hoạt)
+// ACADEMIC STRUCTURE (Khoa, Bộ môn, Ngành, Môn học, Lớp sinh hoạt)
 // -----------------------------------------------------------------------------
 model Faculty {
   id          String  @id @default(uuid())
@@ -266,10 +307,50 @@ model Faculty {
   name        String
   description String?
 
-  majors Major[]
+  deanId     String?  @unique
+  dean       Teacher? @relation("FacultyDean", fields: [deanId], references: [id])
+  viceDeanId String?  @unique
+  viceDean   Teacher? @relation("FacultyViceDean", fields: [viceDeanId], references: [id])
+
+  majors      Major[]
+  departments Department[]
+  teachers    Teacher[]    @relation("FacultyTeachers")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+}
+
+model Department {
+  id          String  @id @default(uuid())
+  code        String  @unique
+  name        String
+  description String?
+
+  facultyId String
+  faculty   Faculty @relation(fields: [facultyId], references: [id])
+
+  headId String?  @unique
+  head   Teacher? @relation("DepartmentHead", fields: [headId], references: [id])
+
+  teachers Teacher[] @relation("DepartmentTeachers")
+  courses  Course[]
+  classes  Class[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model TeacherQualifiedCourse {
+  id        String @id @default(uuid())
+  teacherId String
+  teacher   Teacher @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+
+  courseId String
+  course   Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@unique([teacherId, courseId])
 }
 
 model Major {
@@ -347,14 +428,18 @@ model Course {
   credits     Int
   description String?
 
+  departmentId String?
+  department   Department? @relation(fields: [departmentId], references: [id])
+
   prerequisites   Course[] @relation("CoursePrerequisites")
   prerequisiteFor Course[] @relation("CoursePrerequisites")
 
-  classes Class[]
+  classes           Class[]
+  qualifiedTeachers TeacherQualifiedCourse[]
 
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
-  questionBanks QuestionBank[]
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  questionBanks     QuestionBank[]
   curriculumCourses CurriculumCourse[]
 }
 
@@ -383,8 +468,17 @@ model Class {
   courseId String
   course   Course @relation(fields: [courseId], references: [id])
 
+  departmentId String?
+  department   Department? @relation(fields: [departmentId], references: [id])
+
   teacherId String?
   teacher   Teacher? @relation(fields: [teacherId], references: [id])
+
+  assignmentStatus AssignmentApprovalStatus @default(UNASSIGNED)
+  approvedById     String?
+  approvedBy       Teacher?                 @relation("ApprovedClasses", fields: [approvedById], references: [id])
+  approvedAt       DateTime?
+  rejectionReason  String?
 
   academicYear String
   semester     Int

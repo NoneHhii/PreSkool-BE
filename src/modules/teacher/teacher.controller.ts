@@ -9,8 +9,9 @@ export const getMySchedule = async (req: Request, res: Response) => {
         
         const startDate = req.query.startDate as string;
         const endDate = req.query.endDate as string;
+        const includeTentative = req.query.includeTentative === "true";
 
-        const schedule = await teacherService.getMySchedule(teacherId, startDate, endDate);
+        const schedule = await teacherService.getMySchedule(teacherId, startDate, endDate, includeTentative);
         return res.status(200).json({ message: "Success", data: schedule });
     } catch (error: any) {
         return res.status(400).json({ message: error.message });
