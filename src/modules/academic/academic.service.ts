@@ -2463,3 +2463,133 @@ export const getTeacherDashboardStats = async (teacherId: string) => {
         pendingAttendanceSessionsCount,
     };
 };
+
+// =============================================================================
+// CURRICULUM (KHUNG CHƯƠNG TRÌNH ĐÀO TẠO)
+// =============================================================================
+
+export const getCurriculums = async (query?: { majorId?: string; cohort?: string }) => {
+    const where: any = {};
+    if (query?.majorId) where.majorId = query.majorId;
+    if (query?.cohort) {
+        const c = query.cohort.trim();
+        const alt = c.startsWith("K") ? c.substring(1) : `K${c}`;
+        where.cohort = { in: [c, alt] };
+    }
+
+    const curriculums = await prisma.curriculum.findMany({
+        where,
+        include: {
+            major: { include: { faculty: true } },
+            courses: {
+                include: {
+                    course: { include: { department: true } },
+                },
+                orderBy: [{ semester: "asc" }, { course: { code: "asc" } }],
+            },
+        },
+        orderBy: [{ major: { code: "asc" } }, { cohort: "asc" }],
+    });
+
+    return curriculums.map((curr) => ({
+        ...curr,
+        totalCredits: curr.courses.reduce((sum, cc) => sum + cc.course.credits, 0),
+        totalCourses: curr.courses.length,
+    }));
+};
+
+export const getMyCurriculum = async (studentId: string) => {
+    const student = await prisma.student.findUnique({
+        where: { id: studentId },
+        include: {
+            major: true,
+            homeroomClass: true,
+            grades: {
+                where: { gradeStatus: "PUBLISHED", isPassed: true },
+                include: { class: { include: { course: true } } },
+            },
+        },
+    });
+
+    if (!student) throw new AppError(404, "STUDENT_NOT_FOUND", "Không tìm thấy hồ sơ sinh viên.");
+    if (!student.majorId) {
+        return { student, curriculum: null, earnedCredits: 0, passedCourseIds: [] };
+    }
+
+    const cohortCandidates = student.cohort
+        ? [student.cohort, student.cohort.startsWith("K") ? student.cohort.substring(1) : `K${student.cohort}`]
+        : [];
+
+    const curriculum = await prisma.curriculum.findFirst({
+        where: {
+            majorId: student.majorId,
+            ...(cohortCandidates.length > 0 ? { cohort: { in: cohortCandidates } } : {}),
+        },
+        include: {
+            major: { include: { faculty: true } },
+            courses: {
+                include: { course: { include: { department: true } } },
+                orderBy: [{ semester: "asc" }, { course: { code: "asc" } }],
+            },
+        },
+    });
+
+    const passedCourseIds = Array.from(new Set(student.grades.map((g) => g.class.courseId)));
+    const earnedCredits = student.grades.reduce((sum, g) => sum + g.class.course.credits, 0);
+
+    return {
+        student: {
+            id: student.id,
+            studentCode: student.studentCode,
+            cohort: student.cohort,
+            major: student.major,
+            homeroomClass: student.homeroomClass,
+        },
+        curriculum: curriculum
+            ? {
+                  ...curriculum,
+                  totalCredits: curriculum.courses.reduce((sum, cc) => sum + cc.course.credits, 0),
+                  totalCourses: curriculum.courses.length,
+              }
+            : null,
+        earnedCredits,
+        passedCourseIds,
+    };
+};
+
+export const upsertCurriculum = async (data: {
+    majorId: string;
+    cohort: string;
+    name: string;
+    courses: { courseId: string; semester: number; isRequired: boolean }[];
+}) => {
+    return prisma.$transaction(async (tx) => {
+        const curr = await tx.curriculum.upsert({
+            where: { majorId_cohort: { majorId: data.majorId, cohort: data.cohort } },
+            update: { name: data.name },
+            create: {
+                majorId: data.majorId,
+                cohort: data.cohort,
+                name: data.name,
+            },
+        });
+
+        await tx.curriculumCourse.deleteMany({ where: { curriculumId: curr.id } });
+        await tx.curriculumCourse.createMany({
+            data: data.courses.map((c) => ({
+                curriculumId: curr.id,
+                courseId: c.courseId,
+                semester: c.semester,
+                isRequired: c.isRequired,
+            })),
+        });
+
+        return tx.curriculum.findUnique({
+            where: { id: curr.id },
+            include: {
+                major: true,
+                courses: { include: { course: true }, orderBy: { semester: "asc" } },
+            },
+        });
+    });
+};

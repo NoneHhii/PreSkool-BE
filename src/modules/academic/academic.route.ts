@@ -29,6 +29,11 @@ router.get("/courses", academicController.getCourses);
 router.post("/courses", requireRole("ADMIN"), academicController.createCourse);
 router.put("/courses/:id", requireRole("ADMIN"), academicController.updateCourse);
 
+// Curriculums (Khung chương trình đào tạo)
+router.get("/curriculums", academicController.getCurriculums);
+router.get("/curriculums/my", requireRole("STUDENT"), academicController.getMyCurriculum);
+router.post("/curriculums", requireRole("ADMIN"), academicController.upsertCurriculum);
+
 // Classes (Tầng 1 - Admin)
 router.get("/classes", academicController.getClasses);
 router.post("/classes", requireRole("ADMIN"), academicController.createClass);

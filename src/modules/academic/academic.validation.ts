@@ -181,3 +181,14 @@ export const addBulkScheduleSchema = z.object({
     shift: z.string().min(1),
     room: z.string().min(1),
 });
+
+export const upsertCurriculumSchema = z.object({
+    majorId: z.string().uuid(),
+    cohort: z.string().min(1),
+    name: z.string().min(2),
+    courses: z.array(z.object({
+        courseId: z.string().uuid(),
+        semester: z.number().int().min(1).max(12),
+        isRequired: z.boolean().default(true),
+    })).min(1),
+});

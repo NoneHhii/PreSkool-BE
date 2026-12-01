@@ -746,3 +746,55 @@ export const getTeacherDashboardStats = async (req: Request, res: Response) => {
         return handleControllerError(res, error);
     }
 };
+
+// =============================================================================
+// CURRICULUM (KHUNG CHƯƠNG TRÌNH)
+// =============================================================================
+
+export const getCurriculums = async (req: Request, res: Response) => {
+    try {
+        const { majorId, cohort } = req.query;
+        const data = await academicService.getCurriculums({
+            majorId: majorId as string | undefined,
+            cohort: cohort as string | undefined,
+        });
+        return res.status(200).json({ message: "Lấy khung chương trình thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const getMyCurriculum = async (req: Request, res: Response) => {
+    try {
+        const studentId = (req as any).user?.studentId;
+        if (!studentId) {
+            return res.status(403).json({
+                statusCode: 403,
+                errorCode: "FORBIDDEN",
+                message: "Chỉ sinh viên mới có thể tra cứu khung chương trình cá nhân",
+            });
+        }
+        const data = await academicService.getMyCurriculum(studentId);
+        return res.status(200).json({ message: "Lấy khung chương trình sinh viên thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const upsertCurriculum = async (req: Request, res: Response) => {
+    try {
+        const parsed = validation.upsertCurriculumSchema.safeParse(req.body);
+        if (!parsed.success) {
+            return res.status(400).json({
+                statusCode: 400,
+                errorCode: "VALIDATION_ERROR",
+                message: "Dữ liệu khung chương trình không hợp lệ",
+                errors: parsed.error.flatten(),
+            });
+        }
+        const data = await academicService.upsertCurriculum(parsed.data);
+        return res.status(201).json({ message: "Lưu khung chương trình thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
