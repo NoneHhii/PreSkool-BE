@@ -7,6 +7,9 @@ const router = Router();
 
 router.use(authenticate);
 
+// Student own official schedule
+router.get("/my-schedule", requireRole("STUDENT"), studentController.getMySchedule);
+
 // List students with multidimensional filters
 router.get("/", requireRole("ADMIN", "TEACHER"), studentController.getStudents);
 

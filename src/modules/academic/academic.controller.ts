@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import * as academicService from "./academic.service.ts";
 import * as validation from "./academic.validation.ts";
 import prisma from "../../config/prisma.ts";
+import { handleControllerError } from "../../utils/errors.ts";
 
 // Faculties
 export const getFaculties = async (_req: Request, res: Response) => {
@@ -214,24 +215,91 @@ export const addSchedule = async (req: Request, res: Response) => {
 };
 
 // Attendance
+export const getAttendanceSessions = async (req: Request, res: Response) => {
+    try {
+        const user = (req as any).user;
+        const { classId, date, startDate, endDate } = req.query;
+        const data = await academicService.getAttendanceSessions(user, {
+            classId: classId as string | undefined,
+            date: date as string | undefined,
+            startDate: startDate as string | undefined,
+            endDate: endDate as string | undefined,
+        });
+        return res.status(200).json({ message: "Lấy danh sách buổi điểm danh thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const getScheduleAttendanceRoster = async (req: Request, res: Response) => {
+    try {
+        const user = (req as any).user;
+        const scheduleId = req.params.scheduleId as string;
+        const data = await academicService.getScheduleAttendanceRoster(user, scheduleId);
+        return res.status(200).json({ message: "Lấy danh sách điểm danh buổi học thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const saveAttendanceBatch = async (req: Request, res: Response) => {
+    try {
+        const user = (req as any).user;
+        const result = validation.batchAttendanceSchema.safeParse(req.body);
+        if (!result.success) {
+            return res.status(400).json({
+                statusCode: 400,
+                errorCode: "VALIDATION_ERROR",
+                message: "Dữ liệu điểm danh hàng loạt không hợp lệ",
+                errors: result.error.flatten(),
+            });
+        }
+        const data = await academicService.saveAttendanceBatch(user, result.data.scheduleId, result.data.records);
+        return res.status(200).json({
+            message: `Đã lưu điểm danh cho ${data.savedCount} sinh viên`,
+            data,
+        });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
 export const markAttendance = async (req: Request, res: Response) => {
     try {
         const result = validation.markAttendanceSchema.safeParse(req.body);
         if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
         const attendance = await academicService.markAttendance(result.data);
-        return res.status(200).json({ message: "Attendance marked", data: attendance });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+        return res.status(200).json({ message: "Điểm danh thành công", data: attendance });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const getMyAttendanceStats = async (req: Request, res: Response) => {
+    try {
+        const user = (req as any).user;
+        if (!user?.studentId) {
+            return res.status(403).json({
+                statusCode: 403,
+                errorCode: "FORBIDDEN",
+                message: "Chỉ sinh viên mới có thống kê chuyên cần cá nhân",
+            });
+        }
+        const stats = await academicService.getStudentAttendanceStats(user.studentId, user);
+        return res.status(200).json({ message: "Lấy thống kê chuyên cần thành công", data: stats });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
 export const getStudentAttendanceStats = async (req: Request, res: Response) => {
     try {
         const { id } = req.params;
-        const stats = await academicService.getStudentAttendanceStats(id as string);
-        return res.status(200).json({ message: "Success", data: stats });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+        const user = (req as any).user;
+        const stats = await academicService.getStudentAttendanceStats(id as string, user);
+        return res.status(200).json({ message: "Lấy thống kê chuyên cần thành công", data: stats });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
@@ -646,5 +714,35 @@ export const rejectFacultyTeachingPlans = async (req: Request, res: Response) =>
         return res.status(200).json({ message: result.message, data: result });
     } catch (error: any) {
         return res.status(400).json({ message: error.message });
+    }
+};
+
+// =============================================================================
+// PHASE 5 — DASHBOARD STATS
+// =============================================================================
+
+export const getAdminDashboardStats = async (_req: Request, res: Response) => {
+    try {
+        const data = await academicService.getAdminDashboardStats();
+        return res.status(200).json({ message: "Lấy thống kê tổng quan Admin thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const getTeacherDashboardStats = async (req: Request, res: Response) => {
+    try {
+        const teacherId = (req as any).user?.teacherId;
+        if (!teacherId) {
+            return res.status(403).json({
+                statusCode: 403,
+                errorCode: "FORBIDDEN",
+                message: "Chỉ giảng viên mới có thể xem thống kê này",
+            });
+        }
+        const data = await academicService.getTeacherDashboardStats(teacherId);
+        return res.status(200).json({ message: "Lấy thống kê giảng viên thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };

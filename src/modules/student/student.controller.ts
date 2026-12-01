@@ -52,3 +52,27 @@ export const updateStudentStatus = async (req: Request, res: Response) => {
         return res.status(400).json({ message: error.message });
     }
 };
+
+export const getMySchedule = async (req: Request, res: Response) => {
+    try {
+        const studentId = (req as any).user?.studentId;
+        if (!studentId) {
+            return res.status(403).json({
+                statusCode: 403,
+                errorCode: "FORBIDDEN",
+                message: "Chỉ sinh viên mới có thể xem thời khóa biểu cá nhân",
+            });
+        }
+
+        const { startDate, endDate, academicYear, semester } = req.query;
+        const data = await studentService.getStudentSchedule(studentId, {
+            startDate: startDate as string | undefined,
+            endDate: endDate as string | undefined,
+            academicYear: academicYear as string | undefined,
+            semester: semester ? parseInt(semester as string, 10) : undefined,
+        });
+        return res.status(200).json({ message: "Lấy thời khóa biểu thành công", data });
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message });
+    }
+};

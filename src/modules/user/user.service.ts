@@ -114,7 +114,12 @@ export const getMyProfile = async (userId: string) => {
         where: { id: userId },
         include: {
             profile: true,
-            student: true,
+            student: {
+                include: {
+                    major: { select: { id: true, code: true, name: true } },
+                    homeroomClass: { select: { id: true, code: true, name: true } },
+                },
+            },
             teacher: {
                 include: {
                     faculty: { select: { id: true, code: true, name: true } },
@@ -130,7 +135,10 @@ export const getMyProfile = async (userId: string) => {
     });
 
     if (!user) {
-        throw new Error("User not found");
+        throw new Error("Không tìm thấy người dùng");
+    }
+    if (user.status !== "ACTIVE") {
+        throw new Error("Tài khoản đã bị khóa hoặc ngừng hoạt động");
     }
 
     const { passwordHash, ...userWithoutPassword } = user;

@@ -155,6 +155,15 @@ export const markAttendanceSchema = z.object({
     notes: z.string().optional(),
 });
 
+export const batchAttendanceSchema = z.object({
+    scheduleId: z.string().uuid(),
+    records: z.array(z.object({
+        studentId: z.string().uuid(),
+        status: z.enum(["PRESENT", "ABSENT", "EXCUSED", "LATE"]),
+        notes: z.string().optional(),
+    })).min(1),
+});
+
 export const autoAssignHomeroomsSchema = z.object({
     majorId: z.string().uuid(),
     cohort: z.string().min(1),

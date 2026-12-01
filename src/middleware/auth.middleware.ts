@@ -65,9 +65,19 @@ export const authenticate = async (
             },
         });
 
-        if (!dbUser || dbUser.status !== "ACTIVE") {
+        if (!dbUser) {
             return res.status(401).json({
-                message: "Account is inactive or not found",
+                statusCode: 401,
+                errorCode: "UNAUTHORIZED",
+                message: "Không tìm thấy tài khoản người dùng",
+            });
+        }
+
+        if (dbUser.status !== "ACTIVE") {
+            return res.status(403).json({
+                statusCode: 403,
+                errorCode: "ACCOUNT_INACTIVE",
+                message: "Tài khoản đã bị khóa hoặc ngừng hoạt động",
             });
         }
 

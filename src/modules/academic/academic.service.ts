@@ -1,6 +1,8 @@
 import prisma from "../../config/prisma.ts";
+import { AppError } from "../../utils/errors.ts";
 
 const HOURS_PER_CREDIT = 15;
+const MAX_ALLOWED_ABSENCE_RATE = 20;
 
 // Faculty
 export const getFaculties = async () => {
@@ -364,63 +366,103 @@ export const assignStudentsToClass = async (classId: string, studentIds: string[
 
 // Schedule
 export const getSchedule = async (userId: string, role: string, includeTentative: boolean = false) => {
-    // If student, get schedule of their classes
+    const mapSchedule = (s: any) => ({
+        ...s,
+        classInfo: {
+            id: s.class.id,
+            code: s.class.code,
+            academicYear: s.class.academicYear,
+            semester: s.class.semester,
+            course: {
+                id: s.class.course.id,
+                code: s.class.course.code,
+                name: s.class.course.name,
+                credits: s.class.course.credits,
+            },
+            teacher: s.class.teacher
+                ? {
+                      id: s.class.teacher.id,
+                      fullName: s.class.teacher.user?.profile?.fullName || s.class.teacher.teacherCode,
+                  }
+                : null,
+        },
+        isOfficial: s.class.assignmentStatus === "APPROVED",
+        scheduleLabel: s.class.assignmentStatus === "APPROVED" ? "Chính thức" : "Dự kiến"
+    });
+
+    // If student, ONLY return official APPROVED schedules of enrolled classes
     if (role === "STUDENT") {
         const student = await prisma.student.findUnique({ where: { userId } });
-        if (!student) throw new Error("Student not found");
-        
-        const classStudents = await prisma.classStudent.findMany({
-            where: { studentId: student.id, registrationStatus: "ENROLLED" },
-            select: { classId: true }
-        });
-        
-        const classIds = classStudents.map((cs: { classId: string }) => cs.classId);
-        const classWhere: any = { id: { in: classIds } };
-        if (!includeTentative) {
-            classWhere.assignmentStatus = "APPROVED";
-        }
-        
+        if (!student) throw new AppError(404, "STUDENT_NOT_FOUND", "Không tìm thấy hồ sơ sinh viên.");
+
         const schedules = await prisma.schedule.findMany({
-            where: { class: classWhere },
-            include: { class: { include: { course: true, department: true } } },
-            orderBy: { date: 'asc' }
+            where: {
+                class: {
+                    assignmentStatus: "APPROVED",
+                    students: {
+                        some: {
+                            studentId: student.id,
+                            registrationStatus: "ENROLLED",
+                        },
+                    },
+                },
+            },
+            include: {
+                class: {
+                    include: {
+                        course: true,
+                        department: true,
+                        teacher: { include: { user: { include: { profile: true } } } },
+                    },
+                },
+            },
+            orderBy: { date: "asc" },
         });
 
-        return schedules.map(s => ({
-            ...s,
-            isOfficial: s.class.assignmentStatus === "APPROVED",
-            scheduleLabel: s.class.assignmentStatus === "APPROVED" ? "Chính thức" : "Dự kiến"
-        }));
+        return schedules.map(mapSchedule);
     }
-    
+
     // If teacher, get schedule of classes they teach
     if (role === "TEACHER") {
         const teacher = await prisma.teacher.findUnique({ where: { userId } });
-        if (!teacher) throw new Error("Teacher not found");
+        if (!teacher) throw new AppError(404, "TEACHER_NOT_FOUND", "Không tìm thấy hồ sơ giảng viên.");
 
         const classWhere: any = { teacherId: teacher.id };
         if (!includeTentative) {
             classWhere.assignmentStatus = "APPROVED";
         }
-        
+
         const schedules = await prisma.schedule.findMany({
             where: { class: classWhere },
-            include: { class: { include: { course: true, department: true } } },
-            orderBy: { date: 'asc' }
+            include: {
+                class: {
+                    include: {
+                        course: true,
+                        department: true,
+                        teacher: { include: { user: { include: { profile: true } } } },
+                    },
+                },
+            },
+            orderBy: { date: "asc" },
         });
 
-        return schedules.map(s => ({
-            ...s,
-            isOfficial: s.class.assignmentStatus === "APPROVED",
-            scheduleLabel: s.class.assignmentStatus === "APPROVED" ? "Chính thức" : "Dự kiến"
-        }));
+        return schedules.map(mapSchedule);
     }
-    
-    // If admin, return all
-    return prisma.schedule.findMany({
-        include: { class: { include: { course: true, department: true } } },
-        orderBy: { date: 'asc' }
+
+    // If admin, return all (or APPROVED unless includeTentative=true)
+    const adminSchedules = await prisma.schedule.findMany({
+        include: {
+            class: {
+                include: {
+                    course: true,
+                    department: true,
+                    teacher: { include: { user: { include: { profile: true } } } },
+                },
+            },
+        },
+        orderBy: { date: "asc" },
     });
+    return adminSchedules.map(mapSchedule);
 };
 
 export const addSchedule = async (data: any) => {
@@ -429,12 +471,240 @@ export const addSchedule = async (data: any) => {
             classId: data.classId,
             date: new Date(data.date),
             shift: data.shift,
-            room: data.room
+            room: data.room,
+            type: data.type ?? "OFFLINE",
+            status: data.status ?? "ACTIVE",
         }
     });
 };
 
 // Attendance
+export const getAttendanceSessions = async (
+    user: { role: string; teacherId?: string },
+    query: { classId?: string; date?: string; startDate?: string; endDate?: string }
+) => {
+    const classWhere: any = {
+        assignmentStatus: "APPROVED",
+    };
+    if (user.role === "TEACHER") {
+        if (!user.teacherId) throw new AppError(403, "FORBIDDEN", "Chỉ giảng viên mới được xem buổi điểm danh.");
+        classWhere.teacherId = user.teacherId;
+    }
+    if (query.classId) classWhere.id = query.classId;
+
+    const where: any = {
+        class: classWhere,
+        status: { in: ["ACTIVE", "MAKEUP"] },
+    };
+
+    if (query.date) {
+        const d = new Date(query.date);
+        where.date = d;
+    } else if (query.startDate || query.endDate) {
+        where.date = {
+            ...(query.startDate ? { gte: new Date(query.startDate) } : {}),
+            ...(query.endDate ? { lte: new Date(query.endDate) } : {}),
+        };
+    }
+
+    const schedules = await prisma.schedule.findMany({
+        where,
+        include: {
+            class: {
+                include: {
+                    course: true,
+                    _count: {
+                        select: {
+                            students: { where: { registrationStatus: "ENROLLED" } },
+                        },
+                    },
+                },
+            },
+            attendances: {
+                select: { status: true },
+            },
+        },
+        orderBy: [{ date: "asc" }, { shift: "asc" }],
+    });
+
+    return schedules.map((sc) => {
+        const presentCount = sc.attendances.filter((a) => a.status === "PRESENT" || a.status === "LATE").length;
+        const absentCount = sc.attendances.filter((a) => a.status === "ABSENT" || a.status === "EXCUSED").length;
+        return {
+            id: sc.id,
+            classId: sc.classId,
+            date: sc.date,
+            shift: sc.shift,
+            room: sc.room,
+            type: sc.type,
+            status: sc.status,
+            classInfo: {
+                id: sc.class.id,
+                code: sc.class.code,
+                course: {
+                    code: sc.class.course.code,
+                    name: sc.class.course.name,
+                },
+                enrolledCount: sc.class._count.students,
+            },
+            attendanceMarked: sc.attendances.length > 0,
+            presentCount,
+            absentCount,
+            isEditable: sc.status !== "SUSPENDED",
+        };
+    });
+};
+
+export const getScheduleAttendanceRoster = async (
+    user: { role: string; teacherId?: string },
+    scheduleId: string
+) => {
+    const schedule = await prisma.schedule.findUnique({
+        where: { id: scheduleId },
+        include: {
+            class: {
+                include: {
+                    course: true,
+                    students: {
+                        where: { registrationStatus: "ENROLLED" },
+                        include: {
+                            student: {
+                                include: {
+                                    user: { select: { email: true, profile: true } },
+                                    homeroomClass: { select: { code: true } },
+                                },
+                            },
+                        },
+                    },
+                    schedules: {
+                        where: { status: { in: ["ACTIVE", "MAKEUP"] } },
+                        select: { id: true },
+                    },
+                },
+            },
+            attendances: true,
+        },
+    });
+
+    if (!schedule) {
+        throw new AppError(404, "SCHEDULE_NOT_FOUND", "Không tìm thấy buổi học.");
+    }
+
+    if (user.role === "TEACHER" && schedule.class.teacherId !== user.teacherId) {
+        throw new AppError(403, "FORBIDDEN", "Bạn không có quyền điểm danh lớp học phần này.");
+    }
+
+    const totalSessionsInClass = Math.max(1, schedule.class.schedules.length);
+    const scheduleIdsInClass = schedule.class.schedules.map((s) => s.id);
+
+    const allClassAbsences = await prisma.attendance.groupBy({
+        by: ["studentId"],
+        where: {
+            scheduleId: { in: scheduleIdsInClass },
+            status: { in: ["ABSENT", "EXCUSED"] },
+        },
+        _count: { status: true },
+    });
+
+    const absenceCountMap = new Map(allClassAbsences.map((a) => [a.studentId, a._count.status]));
+    const attendanceMap = new Map(schedule.attendances.map((a) => [a.studentId, a]));
+
+    const students = schedule.class.students
+        .map((cs) => {
+            const att = attendanceMap.get(cs.studentId);
+            const totalAbsencesInClass = absenceCountMap.get(cs.studentId) ?? 0;
+            const absenceRate = Math.round(((totalAbsencesInClass / totalSessionsInClass) * 100) * 100) / 100;
+            return {
+                studentId: cs.studentId,
+                studentCode: cs.student.studentCode,
+                fullName: cs.student.user.profile?.fullName || cs.student.studentCode,
+                email: cs.student.user.email,
+                homeroomCode: cs.student.homeroomClass?.code || null,
+                status: att ? att.status : null,
+                notes: att?.notes || "",
+                totalAbsencesInClass,
+                absenceRate,
+                isExamBanned: absenceRate > MAX_ALLOWED_ABSENCE_RATE,
+            };
+        })
+        .sort((a, b) => a.studentCode.localeCompare(b.studentCode));
+
+    return {
+        scheduleId: schedule.id,
+        classId: schedule.classId,
+        isLocked: schedule.status === "SUSPENDED",
+        students,
+    };
+};
+
+export const saveAttendanceBatch = async (
+    user: { role: string; teacherId?: string },
+    scheduleId: string,
+    records: { studentId: string; status: "PRESENT" | "ABSENT" | "EXCUSED" | "LATE"; notes?: string }[]
+) => {
+    const schedule = await prisma.schedule.findUnique({
+        where: { id: scheduleId },
+        include: {
+            class: {
+                include: {
+                    students: {
+                        where: { registrationStatus: "ENROLLED" },
+                        select: { studentId: true },
+                    },
+                },
+            },
+        },
+    });
+
+    if (!schedule) {
+        throw new AppError(404, "SCHEDULE_NOT_FOUND", "Không tìm thấy buổi học.");
+    }
+    if (schedule.status === "SUSPENDED") {
+        throw new AppError(400, "SESSION_SUSPENDED", "Buổi học đã bị tạm ngưng, không thể điểm danh.");
+    }
+    if (schedule.class.assignmentStatus !== "APPROVED") {
+        throw new AppError(400, "CLASS_NOT_OPEN", "Lớp học phần chưa được Khoa duyệt chính thức.");
+    }
+    if (user.role === "TEACHER" && schedule.class.teacherId !== user.teacherId) {
+        throw new AppError(403, "FORBIDDEN", "Bạn không phải giảng viên phụ trách lớp học phần này.");
+    }
+
+    const enrolledSet = new Set(schedule.class.students.map((s) => s.studentId));
+    for (const r of records) {
+        if (!enrolledSet.has(r.studentId)) {
+            throw new AppError(400, "STUDENT_NOT_IN_CLASS", `Sinh viên (${r.studentId}) không thuộc danh sách lớp.`);
+        }
+    }
+
+    await prisma.$transaction(async (tx) => {
+        for (const r of records) {
+            await tx.attendance.upsert({
+                where: { scheduleId_studentId: { scheduleId, studentId: r.studentId } },
+                update: { status: r.status, notes: r.notes },
+                create: {
+                    scheduleId,
+                    studentId: r.studentId,
+                    status: r.status,
+                    notes: r.notes,
+                },
+            });
+        }
+    });
+
+    const summary = {
+        present: records.filter((r) => r.status === "PRESENT").length,
+        absent: records.filter((r) => r.status === "ABSENT").length,
+        late: records.filter((r) => r.status === "LATE").length,
+        excused: records.filter((r) => r.status === "EXCUSED").length,
+    };
+
+    return {
+        scheduleId,
+        savedCount: records.length,
+        summary,
+    };
+};
+
 export const markAttendance = async (data: any) => {
     return prisma.attendance.upsert({
         where: {
@@ -456,26 +726,93 @@ export const markAttendance = async (data: any) => {
     });
 };
 
-export const getStudentAttendanceStats = async (studentId: string) => {
-    const records = await prisma.attendance.findMany({
-        where: { studentId }
+export const getStudentAttendanceStats = async (
+    studentId: string,
+    requester?: { role: string; studentId?: string }
+) => {
+    if (requester?.role === "STUDENT" && requester.studentId !== studentId) {
+        throw new AppError(403, "FORBIDDEN", "Bạn chỉ có thể xem thống kê chuyên cần của chính mình.");
+    }
+
+    const student = await prisma.student.findUnique({
+        where: { id: studentId },
+        include: {
+            user: { include: { profile: true } },
+            classes: {
+                where: { registrationStatus: "ENROLLED" },
+                include: {
+                    class: {
+                        include: {
+                            course: true,
+                            schedules: {
+                                where: { status: { in: ["ACTIVE", "MAKEUP"] } },
+                                select: { id: true },
+                            },
+                        },
+                    },
+                },
+            },
+        },
     });
-    
+    if (!student) {
+        throw new AppError(404, "STUDENT_NOT_FOUND", "Không tìm thấy sinh viên.");
+    }
+
+    const records = await prisma.attendance.findMany({
+        where: { studentId },
+        include: { schedule: { select: { classId: true } } },
+    });
+
     const stats: Record<string, number> = {
         PRESENT: 0,
         ABSENT: 0,
         EXCUSED: 0,
         LATE: 0,
-        total: records.length
+        total: records.length,
     };
-    
-    records.forEach((record: any) => {
-        stats[record.status]++;
+
+    records.forEach((record) => {
+        stats[record.status] = (stats[record.status] || 0) + 1;
     });
-    
+
+    const attended = stats.PRESENT + stats.LATE;
+    const attendanceRate = records.length > 0 ? Math.round((attended / records.length) * 1000) / 10 : 100;
+
+    const byClass = student.classes.map((cs) => {
+        const cls = cs.class;
+        const classRecords = records.filter((r) => r.schedule.classId === cls.id);
+        const totalSessions = cls.schedules.length;
+        const absentCount = classRecords.filter((r) => r.status === "ABSENT" || r.status === "EXCUSED").length;
+        const absenceRate = totalSessions > 0 ? Math.round((absentCount / totalSessions) * 1000) / 10 : 0;
+        return {
+            classId: cls.id,
+            classCode: cls.code,
+            courseName: cls.course.name,
+            totalSessions,
+            absentCount,
+            absenceRate,
+            maxAllowedAbsenceRate: MAX_ALLOWED_ABSENCE_RATE,
+            isExamBanned: absenceRate > MAX_ALLOWED_ABSENCE_RATE,
+        };
+    });
+
     return {
+        student: {
+            id: student.id,
+            studentCode: student.studentCode,
+            fullName: student.user.profile?.fullName || student.studentCode,
+        },
+        overall: {
+            totalSessions: records.length,
+            present: stats.PRESENT,
+            late: stats.LATE,
+            excused: stats.EXCUSED,
+            absent: stats.ABSENT,
+            attendanceRate,
+        },
+        byClass,
         stats,
-        records
+        records,
     };
 };
 
@@ -1990,5 +2327,139 @@ export const rejectFacultyTeachingPlans = async (
     return {
         message: `Đã trả lại ${result.count} lớp học phần về Bộ môn kèm lý do`,
         rejectedCount: result.count,
+    };
+};
+
+// =============================================================================
+// PHASE 5 — THỐNG KÊ DASHBOARD THẬT (ADMIN & TEACHER)
+// =============================================================================
+
+export const getAdminDashboardStats = async () => {
+    const now = new Date();
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+
+    const [
+        totalStudents,
+        totalTeachers,
+        totalCourses,
+        totalClasses,
+        classStatusGroups,
+        monthAttendanceTotal,
+        monthAttendancePresent,
+        unpaidInvoicesCount,
+    ] = await Promise.all([
+        prisma.student.count(),
+        prisma.teacher.count(),
+        prisma.course.count(),
+        prisma.class.count(),
+        prisma.class.groupBy({
+            by: ["assignmentStatus"],
+            _count: { assignmentStatus: true },
+        }),
+        prisma.attendance.count({
+            where: { schedule: { date: { gte: startOfMonth, lte: endOfMonth } } },
+        }),
+        prisma.attendance.count({
+            where: {
+                status: { in: ["PRESENT", "LATE"] },
+                schedule: { date: { gte: startOfMonth, lte: endOfMonth } },
+            },
+        }),
+        prisma.invoice.count({
+            where: { status: { in: ["UNPAID", "PARTIAL"] } },
+        }),
+    ]);
+
+    const classesByAssignmentStatus: Record<string, number> = {
+        UNASSIGNED: 0,
+        DRAFT: 0,
+        PENDING_DEAN: 0,
+        APPROVED: 0,
+        REJECTED: 0,
+    };
+    for (const g of classStatusGroups) {
+        classesByAssignmentStatus[g.assignmentStatus] = g._count.assignmentStatus;
+    }
+
+    const attendanceRateThisMonth =
+        monthAttendanceTotal > 0
+            ? Math.round((monthAttendancePresent / monthAttendanceTotal) * 1000) / 10
+            : 0;
+
+    return {
+        totalStudents,
+        totalTeachers,
+        totalCourses,
+        totalClasses,
+        classesByAssignmentStatus,
+        attendanceRateThisMonth,
+        unpaidInvoicesCount,
+    };
+};
+
+export const getTeacherDashboardStats = async (teacherId: string) => {
+    const teacher = await prisma.teacher.findUnique({
+        where: { id: teacherId },
+        include: {
+            department: { select: { name: true } },
+            classes: {
+                where: { assignmentStatus: { not: "REJECTED" } },
+                include: {
+                    course: { select: { code: true, name: true, credits: true } },
+                    schedules: {
+                        where: { status: { in: ["ACTIVE", "MAKEUP"] } },
+                        include: { _count: { select: { attendances: true } } },
+                    },
+                },
+            },
+        },
+    });
+
+    if (!teacher) {
+        throw new AppError(404, "TEACHER_NOT_FOUND", "Không tìm thấy hồ sơ giảng viên.");
+    }
+
+    const assignedHours = teacher.classes.reduce(
+        (sum, c) => sum + c.course.credits * HOURS_PER_CREDIT,
+        0
+    );
+
+    const todayStr = new Date().toISOString().split("T")[0];
+    const todayEnd = new Date(`${todayStr}T23:59:59.999Z`);
+    const todaySchedules: any[] = [];
+    let pendingAttendanceSessionsCount = 0;
+
+    for (const cls of teacher.classes) {
+        if (cls.assignmentStatus !== "APPROVED") continue;
+        for (const sc of cls.schedules) {
+            const scDateStr = sc.date.toISOString().split("T")[0];
+            if (scDateStr === todayStr) {
+                todaySchedules.push({
+                    id: sc.id,
+                    classId: cls.id,
+                    classCode: cls.code,
+                    courseName: cls.course.name,
+                    date: sc.date,
+                    shift: sc.shift,
+                    room: sc.room,
+                    type: sc.type,
+                    attendanceMarked: sc._count.attendances > 0,
+                });
+            }
+            if (sc.date <= todayEnd && sc._count.attendances === 0) {
+                pendingAttendanceSessionsCount++;
+            }
+        }
+    }
+
+    return {
+        teacherCode: teacher.teacherCode,
+        departmentName: teacher.department?.name || null,
+        assignedClassesCount: teacher.classes.length,
+        assignedHours,
+        maxTeachingHours: teacher.maxTeachingHours,
+        todaySchedules,
+        pendingAttendanceSessionsCount,
     };
 };

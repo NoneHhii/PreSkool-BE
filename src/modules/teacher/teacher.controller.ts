@@ -60,8 +60,9 @@ export const performRollCall = async (req: Request, res: Response) => {
         const result = validation.rollCallSchema.safeParse(req.body);
         if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
 
-        const attendance = await teacherService.rollCall(result.data.scheduleId, result.data.attendances);
-        return res.status(200).json({ message: "Roll call recorded", data: attendance });
+        const teacherId = (req as any).user?.teacherId;
+        const attendance = await teacherService.rollCall(result.data.scheduleId, result.data.attendances, teacherId);
+        return res.status(200).json({ message: "Lưu điểm danh thành công", data: attendance });
     } catch (error: any) {
         return res.status(400).json({ message: error.message });
     }

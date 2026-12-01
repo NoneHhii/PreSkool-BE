@@ -6,7 +6,7 @@ import * as advisorController from "./advisor.controller.ts";
 const router = Router();
 
 router.use(authenticate);
-router.use(requireRole("TEACHER"));
+router.use(requireRole("TEACHER", "ADMIN"));
 
 // Phase 5: Academic Advisor
 router.get("/classes", advisorController.getAdvisedClasses);

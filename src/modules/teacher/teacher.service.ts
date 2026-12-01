@@ -66,7 +66,31 @@ export const createRescheduleRequest = async (teacherId: string, data: any) => {
     });
 };
 
-export const rollCall = async (scheduleId: string, attendances: { studentId: string, status: AttendanceStatus, notes?: string }[]) => {
+export const rollCall = async (scheduleId: string, attendances: { studentId: string, status: AttendanceStatus, notes?: string }[], teacherId?: string) => {
+    const schedule = await prisma.schedule.findUnique({
+        where: { id: scheduleId },
+        include: {
+            class: {
+                include: {
+                    students: { where: { registrationStatus: "ENROLLED" }, select: { studentId: true } }
+                }
+            }
+        }
+    });
+    if (!schedule) throw new Error("Không tìm thấy buổi học.");
+    if (schedule.status === "SUSPENDED") throw new Error("Buổi học đang tạm ngưng, không thể điểm danh.");
+    if (schedule.class.assignmentStatus !== "APPROVED") throw new Error("Lớp học phần chưa được Khoa duyệt chính thức.");
+    if (teacherId && schedule.class.teacherId !== teacherId) {
+        throw new Error("Bạn không phải giảng viên phụ trách lớp học phần này.");
+    }
+
+    const enrolledSet = new Set(schedule.class.students.map((s) => s.studentId));
+    for (const att of attendances) {
+        if (!enrolledSet.has(att.studentId)) {
+            throw new Error(`Sinh viên ${att.studentId} không thuộc danh sách lớp.`);
+        }
+    }
+
     return prisma.$transaction(async (tx) => {
         const results = [];
         for (const att of attendances) {

@@ -452,11 +452,12 @@ model RegistrationPeriod {
   academicYear String
   semester     Int
 
-  startTime  DateTime
-  endTime    DateTime
-  minCredits Int              @default(12)
-  maxCredits Int              @default(24)
-  type       RegistrationType @default(NORMAL)
+  startTime    DateTime
+  endTime      DateTime
+  minCredits   Int              @default(12)
+  maxCredits   Int              @default(24)
+  type         RegistrationType @default(NORMAL)
+  manualStatus String?          // OPEN, CLOSED (nếu Admin đóng/mở thủ công)
 
   createdAt DateTime @default(now())
 }
@@ -529,9 +530,13 @@ model Schedule {
   classId String
   class   Class  @relation(fields: [classId], references: [id])
 
-  date  DateTime @db.Date
-  shift String
-  room  String
+  date             DateTime @db.Date
+  shift            String
+  room             String
+  type             String   @default("OFFLINE") // OFFLINE, ONLINE, EXAM
+  status           String   @default("ACTIVE")  // ACTIVE, SUSPENDED, RESCHEDULED, MAKEUP
+  suspensionReason String?
+  meetingUrl       String?
 
   attendances Attendance[]
 
@@ -566,8 +571,11 @@ model Exam {
   classId String
   class   Class  @relation(fields: [classId], references: [id])
 
-  examDate DateTime
-  examType ExamType
+  examDate   DateTime
+  examType   ExamType
+  shift      String?
+  room       String?
+  scheduleId String?
 
   rooms ExamRoom[]
 
@@ -612,9 +620,13 @@ model Grade {
   midtermScore Float? // Điểm giữa kỳ
   finalScore   Float? // Điểm thi cuối kỳ
   totalScore   Float? // Điểm hệ 10 tổng kết
-  letterGrade  String? // Điểm chữ (A, B, C, D, F)
+  letterGrade  String? // Điểm chữ (A, B+, B, C+, C, D+, D, F)
+  gpa4         Float?  // Điểm hệ 4
+  isPassed     Boolean?
 
-  isLocked Boolean @default(false)
+  isLocked    Boolean   @default(false)
+  gradeStatus String    @default("DRAFT") // DRAFT, LOCKED, PUBLISHED
+  publishedAt DateTime?
 
   auditLogs GradeAuditLog[]
 
@@ -667,8 +679,10 @@ model Invoice {
   studentId String
   student   Student @relation(fields: [studentId], references: [id])
 
-  academicYear String
-  semester     Int
+  academicYear   String
+  semester       Int
+  totalCredits   Int   @default(0)
+  pricePerCredit Float @default(0)
 
   totalAmount Float
   paidAmount  Float         @default(0)
@@ -690,6 +704,10 @@ model InvoiceItem {
   description String
   amount      Float
   type        InvoiceItemType
+  classCode   String?
+  courseName  String?
+  credits     Int?
+  unitPrice   Float?
 }
 
 model PaymentTransaction {
@@ -1205,8 +1223,10 @@ model RescoreRequest {
   studentId String
   student   Student @relation(fields: [studentId], references: [id])
 
-  reason String
-  status RequestStatus @default(PENDING)
+  reason         String
+  status         RequestStatus @default(PENDING)
+  newScore       Float?
+  resolutionNote String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

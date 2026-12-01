@@ -3,6 +3,8 @@ import * as authService from "../../modules/auth/auth.service.ts";
 import { hashPassword } from "../../utils/password.ts";
 import prisma from "../../config/prisma.ts";
 import * as XLSX from "xlsx";
+import { verifyAccessToken } from "../../utils/jwt.ts";
+import { handleControllerError } from "../../utils/errors.ts";
 
 export const login = async (
     req: Request,
@@ -16,8 +18,9 @@ export const login = async (
 
         if (!usernameOrEmail || !password) {
             return res.status(400).json({
-                message:
-                    "usernameOrEmail and password are required",
+                statusCode: 400,
+                errorCode: "MISSING_CREDENTIALS",
+                message: "Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu",
             });
         }
 
@@ -27,16 +30,46 @@ export const login = async (
         );
 
         return res.status(200).json({
-            message: "Login successful",
+            message: "Đăng nhập thành công",
             data: result,
         });
     } catch (error) {
-        return res.status(401).json({
-            message:
-                error instanceof Error
-                    ? error.message
-                    : "Login failed",
+        return handleControllerError(res, error, 401, "INVALID_CREDENTIALS");
+    }
+};
+
+export const refresh = async (req: Request, res: Response) => {
+    try {
+        const refreshToken = req.body?.refreshToken;
+        const result = await authService.refreshAccessToken(refreshToken);
+        return res.status(200).json({
+            message: "Làm mới phiên thành công",
+            data: result,
         });
+    } catch (error) {
+        return handleControllerError(res, error, 401, "REFRESH_TOKEN_EXPIRED");
+    }
+};
+
+export const logout = async (req: Request, res: Response) => {
+    try {
+        const refreshToken = req.body?.refreshToken as string | undefined;
+        let userId: string | undefined;
+        const authHeader = req.headers.authorization;
+        if (authHeader?.startsWith("Bearer ")) {
+            try {
+                const payload = verifyAccessToken(authHeader.split(" ")[1]);
+                userId = payload.userId;
+            } catch {
+                // Ignore expired access token during logout
+            }
+        }
+        await authService.logout(refreshToken, userId);
+        return res.status(200).json({
+            message: "Đăng xuất thành công",
+        });
+    } catch (error) {
+        return handleControllerError(res, error, 400, "LOGOUT_FAILED");
     }
 };
 

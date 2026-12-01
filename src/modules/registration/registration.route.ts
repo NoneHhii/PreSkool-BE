@@ -8,8 +8,12 @@ const router = Router();
 router.use(authenticate);
 
 // Registration Periods
-router.get("/periods", requireRole("ADMIN", "TEACHER"), registrationController.getRegistrationPeriods);
+router.get("/periods", requireRole("ADMIN", "TEACHER", "STUDENT"), registrationController.getRegistrationPeriods);
 router.post("/periods", requireRole("ADMIN"), registrationController.createRegistrationPeriod);
+router.patch("/periods/:id/status", requireRole("ADMIN"), registrationController.updatePeriodStatus);
+
+// Available Classes for Registration
+router.get("/available-classes", requireRole("STUDENT", "ADMIN"), registrationController.getAvailableClasses);
 
 // Auto-enrollment for freshmen/cohorts
 router.post("/auto-enroll-batch", requireRole("ADMIN"), registrationController.autoEnrollBatch);

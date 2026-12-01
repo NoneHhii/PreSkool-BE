@@ -38,6 +38,7 @@ app.use("/api/auth", authRoute);
 app.use("/api/users", userRoute);
 app.use("/api/v1/academic", academicRoute);
 app.use("/api/v1/students", studentRoute);
+app.use("/api/v1/student", studentRoute);
 app.use("/api/v1/registration", registrationRoute);
 app.use("/api/v1/examination", examinationRoute);
 app.use("/api/v1/finance", financeRoute);

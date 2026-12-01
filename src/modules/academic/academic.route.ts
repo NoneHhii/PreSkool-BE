@@ -104,8 +104,16 @@ router.post("/classes/:id/enroll", requireRole("STUDENT"), academicController.en
 router.delete("/classes/:id/unenroll", requireRole("STUDENT"), academicController.unenrollClass);
 
 // Attendance
+router.get("/attendance/sessions", requireRole("TEACHER", "ADMIN"), academicController.getAttendanceSessions);
+router.get("/attendance/schedule/:scheduleId", requireRole("TEACHER", "ADMIN"), academicController.getScheduleAttendanceRoster);
+router.post("/attendance/batch", requireRole("TEACHER", "ADMIN"), academicController.saveAttendanceBatch);
 router.post("/attendance", requireRole("TEACHER", "ADMIN"), academicController.markAttendance);
+router.get("/attendance/my-stats", requireRole("STUDENT"), academicController.getMyAttendanceStats);
 router.get("/attendance/student/:id", academicController.getStudentAttendanceStats);
+
+// Dashboard Stats (Phase 5)
+router.get("/dashboard/admin-stats", requireRole("ADMIN"), academicController.getAdminDashboardStats);
+router.get("/dashboard/teacher-stats", requireRole("TEACHER"), academicController.getTeacherDashboardStats);
 
 // UI Lookups & Teacher Management
 router.get("/students/unassigned-homeroom", requireRole("ADMIN", "TEACHER"), academicController.getUnassignedHomeroomStudents);

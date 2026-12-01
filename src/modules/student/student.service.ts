@@ -129,3 +129,66 @@ export const updateStudentStatus = async (id: string, data: { newStatus: Student
         return log;
     });
 };
+
+export const getStudentSchedule = async (
+    studentId: string,
+    query?: { startDate?: string; endDate?: string; academicYear?: string; semester?: number }
+) => {
+    const classWhere: any = {
+        assignmentStatus: "APPROVED",
+        students: {
+            some: {
+                studentId,
+                registrationStatus: "ENROLLED",
+            },
+        },
+    };
+    if (query?.academicYear) classWhere.academicYear = query.academicYear;
+    if (query?.semester !== undefined && !isNaN(query.semester)) classWhere.semester = query.semester;
+
+    const where: any = { class: classWhere };
+    if (query?.startDate || query?.endDate) {
+        where.date = {
+            ...(query.startDate ? { gte: new Date(query.startDate) } : {}),
+            ...(query.endDate ? { lte: new Date(query.endDate) } : {}),
+        };
+    }
+
+    const schedules = await prisma.schedule.findMany({
+        where,
+        include: {
+            class: {
+                include: {
+                    course: true,
+                    department: true,
+                    teacher: { include: { user: { include: { profile: true } } } },
+                },
+            },
+        },
+        orderBy: { date: "asc" },
+    });
+
+    return schedules.map((s) => ({
+        ...s,
+        classInfo: {
+            id: s.class.id,
+            code: s.class.code,
+            academicYear: s.class.academicYear,
+            semester: s.class.semester,
+            course: {
+                id: s.class.course.id,
+                code: s.class.course.code,
+                name: s.class.course.name,
+                credits: s.class.course.credits,
+            },
+            teacher: s.class.teacher
+                ? {
+                      id: s.class.teacher.id,
+                      fullName: s.class.teacher.user.profile?.fullName || s.class.teacher.teacherCode,
+                  }
+                : null,
+        },
+        isOfficial: true,
+        scheduleLabel: "Chính thức",
+    }));
+};

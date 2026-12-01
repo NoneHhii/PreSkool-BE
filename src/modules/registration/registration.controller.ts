@@ -1,75 +1,154 @@
 import type { Request, Response } from "express";
 import * as registrationService from "./registration.service.ts";
 import * as validation from "./registration.validation.ts";
+import { handleControllerError } from "../../utils/errors.ts";
 
-export const getRegistrationPeriods = async (req: Request, res: Response) => {
+export const getRegistrationPeriods = async (_req: Request, res: Response) => {
     try {
         const periods = await registrationService.getRegistrationPeriods();
-        return res.status(200).json({ message: "Success", data: periods });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+        return res.status(200).json({ message: "Lấy danh sách đợt đăng ký thành công", data: periods });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
 export const createRegistrationPeriod = async (req: Request, res: Response) => {
     try {
         const result = validation.createRegistrationPeriodSchema.safeParse(req.body);
-        if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
-        
+        if (!result.success) {
+            return res.status(400).json({
+                statusCode: 400,
+                errorCode: "VALIDATION_ERROR",
+                message: "Dữ liệu đợt đăng ký không hợp lệ",
+                errors: result.error.flatten(),
+            });
+        }
+
         const period = await registrationService.createRegistrationPeriod(result.data);
-        return res.status(201).json({ message: "Period created", data: period });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+        return res.status(201).json({ message: "Tạo đợt đăng ký thành công", data: period });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const updatePeriodStatus = async (req: Request, res: Response) => {
+    try {
+        const id = req.params.id as string;
+        const result = validation.updateRegistrationPeriodStatusSchema.safeParse(req.body);
+        if (!result.success) {
+            return res.status(400).json({
+                statusCode: 400,
+                errorCode: "VALIDATION_ERROR",
+                message: "Trạng thái không hợp lệ (chấp nhận OPEN hoặc CLOSED)",
+                errors: result.error.flatten(),
+            });
+        }
+
+        const updated = await registrationService.updatePeriodStatus(id, result.data.status);
+        return res.status(200).json({ message: "Cập nhật trạng thái đợt đăng ký thành công", data: updated });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const getAvailableClasses = async (req: Request, res: Response) => {
+    try {
+        const user = (req as any).user;
+        const { academicYear, semester, search, courseId } = req.query;
+        const data = await registrationService.getAvailableClasses(user, {
+            academicYear: academicYear as string | undefined,
+            semester: semester ? parseInt(semester as string, 10) : undefined,
+            search: search as string | undefined,
+            courseId: courseId as string | undefined,
+        });
+        return res.status(200).json({ message: "Lấy danh sách lớp học phần mở thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
 export const autoEnrollBatch = async (req: Request, res: Response) => {
     try {
         const result = validation.autoEnrollBatchSchema.safeParse(req.body);
-        if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
-        
+        if (!result.success) {
+            return res.status(400).json({
+                statusCode: 400,
+                errorCode: "VALIDATION_ERROR",
+                message: "Dữ liệu ghi danh hàng loạt không hợp lệ",
+                errors: result.error.flatten(),
+            });
+        }
+
         const enrolled = await registrationService.autoEnrollBatch(result.data.homeroomClassId, result.data.classIds);
-        return res.status(200).json({ message: "Batch enrollment successful", data: enrolled });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+        return res.status(200).json({ message: "Ghi danh hàng loạt thành công", data: enrolled });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
 export const enrollStudent = async (req: Request, res: Response) => {
     try {
-        // req.user might be defined by auth middleware
-        const studentId = (req as any).user.studentId; 
-        if (!studentId) return res.status(403).json({ message: "Only students can perform this action directly" });
+        const studentId = (req as any).user.studentId;
+        if (!studentId) {
+            return res.status(403).json({
+                statusCode: 403,
+                errorCode: "FORBIDDEN",
+                message: "Chỉ sinh viên mới được phép tự đăng ký học phần",
+            });
+        }
 
         const classId = req.params.classId as string;
-        const enrolled = await registrationService.enrollStudent(studentId, classId, false);
-        return res.status(200).json({ message: "Enrolled successfully", data: enrolled });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+        const result = await registrationService.enrollStudent(studentId, classId, false);
+        return res.status(201).json({
+            message: `Đăng ký lớp ${result.classCode} thành công`,
+            data: {
+                classId: result.classId,
+                enrolledCount: result.enrolledCount,
+                currentEnrolledCredits: result.currentEnrolledCredits,
+            },
+        });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
 export const unenrollStudent = async (req: Request, res: Response) => {
     try {
-        const studentId = (req as any).user.studentId; 
-        if (!studentId) return res.status(403).json({ message: "Only students can perform this action directly" });
+        const studentId = (req as any).user.studentId;
+        if (!studentId) {
+            return res.status(403).json({
+                statusCode: 403,
+                errorCode: "FORBIDDEN",
+                message: "Chỉ sinh viên mới được phép hủy đăng ký học phần",
+            });
+        }
 
         const classId = req.params.classId as string;
-        const unenrolled = await registrationService.unenrollStudent(studentId, classId, false);
-        return res.status(200).json({ message: "Unenrolled successfully", data: unenrolled });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+        const result = await registrationService.unenrollStudent(studentId, classId, false);
+        return res.status(200).json({
+            message: `Hủy đăng ký lớp ${result.classCode} thành công`,
+            data: result,
+        });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
 export const manualOverrideEnroll = async (req: Request, res: Response) => {
     try {
         const result = validation.enrollManualOverrideSchema.safeParse(req.body);
-        if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
-        
+        if (!result.success) {
+            return res.status(400).json({
+                statusCode: 400,
+                errorCode: "VALIDATION_ERROR",
+                message: "Dữ liệu ghi danh cưỡng chế không hợp lệ",
+                errors: result.error.flatten(),
+            });
+        }
+
         const enrolled = await registrationService.enrollStudent(result.data.studentId, result.data.classId, true);
-        return res.status(200).json({ message: "Manual override enrollment successful", data: enrolled });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+        return res.status(200).json({ message: "Ghi danh cưỡng chế thành công", data: enrolled });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
