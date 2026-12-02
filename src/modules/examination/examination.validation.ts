@@ -4,15 +4,43 @@ export const createExamSchema = z.object({
     classId: z.string().uuid(),
     examDate: z.string().datetime(),
     examType: z.enum(["MULTIPLE_CHOICE", "ESSAY", "ORAL", "PROJECT"]),
+    durationMinutes: z.number().int().min(15).default(90),
     shift: z.string().optional(),
     room: z.string().optional(),
+    proctorIds: z.array(z.string().uuid()).optional(),
 });
+
+export const updateExamSchema = createExamSchema.omit({ classId: true }).partial();
 
 export const assignRoomsSchema = z.object({
     rooms: z.array(z.object({
         roomName: z.string().min(1),
         capacity: z.number().int().positive(),
     })).min(1),
+});
+
+export const updateClassWeightsSchema = z.object({
+    processWeight: z.number().min(0).max(100),
+    midtermWeight: z.number().min(0).max(100),
+    finalWeight: z.number().min(0).max(100),
+});
+
+export const batchEnterGradeSchema = z.object({
+    records: z.array(z.object({
+        studentId: z.string().uuid(),
+        processScore: z.number().min(0).max(10).optional(),
+        midtermScore: z.number().min(0).max(10).optional(),
+        finalScore: z.number().min(0).max(10).optional(),
+    })).min(1),
+});
+
+export const unlockGradesSchema = z.object({
+    reason: z.string().optional(),
+});
+
+export const teacherReviewRescoreSchema = z.object({
+    teacherReviewScore: z.number().min(0).max(10),
+    teacherReviewNote: z.string().min(3),
 });
 
 export const updateGradeSchema = z.object({

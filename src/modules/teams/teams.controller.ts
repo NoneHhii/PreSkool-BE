@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import * as teamsService from "./teams.service.ts";
 import * as validation from "./teams.validation.ts";
+import { handleControllerError } from "../../utils/errors.ts";
 
 // =============================================================================
 // 1. TEAMS & CHANNELS
@@ -59,15 +60,15 @@ export const getTeamDetail = async (req: Request, res: Response) => {
 
 export const createChannel = async (req: Request, res: Response) => {
     try {
-        const userId = (req as any).user.id;
+        const user = (req as any).user;
         const teamId = req.params.teamId as string;
         const result = validation.createChannelSchema.safeParse(req.body);
         if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
 
-        const channel = await teamsService.createChannel(teamId, userId, result.data);
+        const channel = await teamsService.createChannel(teamId, user, result.data);
         return res.status(201).json({ message: "Channel created", data: channel });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
@@ -77,14 +78,14 @@ export const createChannel = async (req: Request, res: Response) => {
 
 export const scheduleMeeting = async (req: Request, res: Response) => {
     try {
-        const userId = (req as any).user.id;
+        const user = (req as any).user;
         const result = validation.scheduleMeetingSchema.safeParse(req.body);
         if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
 
-        const meeting = await teamsService.scheduleOrStartMeeting(userId, result.data);
+        const meeting = await teamsService.scheduleOrStartMeeting(user, result.data);
         return res.status(201).json({ message: "Meeting scheduled", data: meeting });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
@@ -192,15 +193,15 @@ export const getPollResults = async (req: Request, res: Response) => {
 
 export const moderateMeeting = async (req: Request, res: Response) => {
     try {
-        const hostId = (req as any).user.id;
+        const user = (req as any).user;
         const meetingId = req.params.meetingId as string;
         const result = validation.moderateMeetingSchema.safeParse(req.body);
         if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
 
-        const moderated = await teamsService.moderateMeeting(meetingId, hostId, result.data);
+        const moderated = await teamsService.moderateMeeting(meetingId, user, result.data);
         return res.status(200).json({ message: "Meeting updated", data: moderated });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
@@ -354,15 +355,15 @@ export const pinMessage = async (req: Request, res: Response) => {
 
 export const endMeeting = async (req: Request, res: Response) => {
     try {
-        const hostId = (req as any).user.id;
+        const user = (req as any).user;
         const meetingId = req.params.meetingId as string;
         const result = validation.endMeetingSchema.safeParse(req.body);
         if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
 
-        const outcome = await teamsService.endMeetingAndProcessAttendance(meetingId, hostId, result.data);
+        const outcome = await teamsService.endMeetingAndProcessAttendance(meetingId, user, result.data);
         return res.status(200).json(outcome);
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
@@ -526,5 +527,113 @@ export const markActivityFeedRead = async (req: Request, res: Response) => {
         return res.status(200).json({ message: "Marked as read", data: updated });
     } catch (error: any) {
         return res.status(400).json({ message: error.message });
+    }
+};
+
+// =============================================================================
+// 7. TEAMS P3: SYNC ATTENDANCE & GOVERNANCE MODERATION
+// =============================================================================
+export const syncMeetingAttendance = async (req: Request, res: Response) => {
+    try {
+        const user = (req as any).user;
+        const meetingId = req.params.meetingId as string;
+        const result = validation.syncMeetingAttendanceSchema.safeParse(req.body || {});
+        if (!result.success) {
+            return res.status(400).json({ statusCode: 400, errorCode: "VALIDATION_ERROR", message: "Tham số đồng bộ điểm danh không hợp lệ.", errors: result.error.flatten() });
+        }
+        const data = await teamsService.syncMeetingAttendanceToErp(meetingId, user, result.data);
+        return res.status(200).json({ message: "Đồng bộ điểm danh Teams sang ERP thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const getAdminAllTeams = async (req: Request, res: Response) => {
+    try {
+        const search = req.query.search as string | undefined;
+        const data = await teamsService.getAdminAllTeams(search);
+        return res.status(200).json({ message: "Lấy danh sách toàn bộ nhóm Teams thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const deleteTeam = async (req: Request, res: Response) => {
+    try {
+        const data = await teamsService.deleteTeam(req.params.teamId as string);
+        return res.status(200).json({ message: "Đã xóa nhóm Teams thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const updateChannel = async (req: Request, res: Response) => {
+    try {
+        const result = validation.updateChannelSchema.safeParse(req.body);
+        if (!result.success) {
+            return res.status(400).json({ statusCode: 400, errorCode: "VALIDATION_ERROR", message: "Dữ liệu cập nhật kênh không hợp lệ.", errors: result.error.flatten() });
+        }
+        const user = (req as any).user;
+        const data = await teamsService.updateChannel(req.params.channelId as string, result.data, user);
+        return res.status(200).json({ message: "Cập nhật kênh thảo luận thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const deleteChannel = async (req: Request, res: Response) => {
+    try {
+        const user = (req as any).user;
+        const data = await teamsService.deleteChannel(req.params.channelId as string, user);
+        return res.status(200).json({ message: "Đã xóa kênh thảo luận thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const getChannelMembers = async (req: Request, res: Response) => {
+    try {
+        const data = await teamsService.getChannelMembers(req.params.channelId as string);
+        return res.status(200).json({ message: "Lấy danh sách thành viên kênh thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const addChannelMember = async (req: Request, res: Response) => {
+    try {
+        const result = validation.channelMemberSchema.safeParse(req.body);
+        if (!result.success) {
+            return res.status(400).json({ statusCode: 400, errorCode: "VALIDATION_ERROR", message: "userId thành viên không hợp lệ.", errors: result.error.flatten() });
+        }
+        const user = (req as any).user;
+        const data = await teamsService.addChannelMember(req.params.channelId as string, result.data.userId, user);
+        return res.status(201).json({ message: "Thêm thành viên vào kênh thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const removeChannelMember = async (req: Request, res: Response) => {
+    try {
+        const user = (req as any).user;
+        const data = await teamsService.removeChannelMember(
+            req.params.channelId as string,
+            req.params.userId as string,
+            user
+        );
+        return res.status(200).json({ message: "Đã xóa thành viên khỏi kênh", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const deleteMessage = async (req: Request, res: Response) => {
+    try {
+        const user = (req as any).user;
+        const data = await teamsService.deleteChannelMessage(req.params.messageId as string, user);
+        return res.status(200).json({ message: "Đã xóa tin nhắn thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };

@@ -49,8 +49,7 @@ export const reviewTrainingPoint = async (req: Request, res: Response) => {
 
         const reviewed = await advisorService.reviewTrainingPoint(
             advisorId || "",
-            result.data.trainingPointId,
-            result.data.advisorScore,
+            result.data,
             user?.role
         );
         return res.status(200).json({ message: "Duyệt điểm rèn luyện thành công", data: reviewed });
@@ -76,7 +75,7 @@ export const reviewRequest = async (req: Request, res: Response) => {
             advisorId || "",
             result.data.requestId,
             result.data.status,
-            result.data.note,
+            result.data.note ?? result.data.feedback,
             user?.role
         );
         return res.status(200).json({ message: "Xử lý yêu cầu sinh viên thành công", data: reviewed });

@@ -1,7 +1,14 @@
 import fs from "fs";
+import os from "os";
 import path from "path";
 import type { NextFunction, Request, Response } from "express";
 import multer from "multer";
+import prisma from "./prisma.ts";
+import {
+    inferCloudinaryResourceType,
+    isCloudinaryConfigured,
+    uploadBufferToCloudinary,
+} from "./cloudinary.ts";
 
 const memoryStorage = multer.memoryStorage();
 
@@ -24,8 +31,13 @@ export const uploadExcel = multer({
     },
 });
 
-export const LMS_UPLOAD_DIR = path.resolve(process.cwd(), "uploads", "lms");
-fs.mkdirSync(LMS_UPLOAD_DIR, { recursive: true });
+export const IS_SERVERLESS = Boolean(
+    process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT
+);
+export const UPLOAD_ROOT_DIR = IS_SERVERLESS
+    ? path.join(os.tmpdir(), "uploads")
+    : path.resolve(process.cwd(), "uploads");
+export const LMS_UPLOAD_DIR = path.join(UPLOAD_ROOT_DIR, "lms");
 
 const ALLOWED_COURSE_EXTENSIONS = new Set([
     ".pdf",
@@ -86,22 +98,32 @@ const lmsDiskStorage = multer.diskStorage({
     },
 });
 
+const courseFileFilter: multer.Options["fileFilter"] = (_req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (!ext || !ALLOWED_COURSE_EXTENSIONS.has(ext)) {
+        return cb(
+            new Error(
+                `Định dạng tệp "${ext || "không xác định"}" không được hỗ trợ. Hỗ trợ PDF, Office, Ảnh, Video/Audio, ZIP/RAR/TXT (tối đa 25MB).`
+            )
+        );
+    }
+    cb(null, true);
+};
+
 export const uploadCourseFile = multer({
     storage: lmsDiskStorage,
     limits: {
         fileSize: 25 * 1024 * 1024, // 25MB
     },
-    fileFilter: (_req, file, cb) => {
-        const ext = path.extname(file.originalname).toLowerCase();
-        if (!ext || !ALLOWED_COURSE_EXTENSIONS.has(ext)) {
-            return cb(
-                new Error(
-                    `Định dạng tệp "${ext || "không xác định"}" không được hỗ trợ. Hỗ trợ PDF, Office, Ảnh, Video/Audio, ZIP/RAR/TXT (tối đa 25MB).`
-                )
-            );
-        }
-        cb(null, true);
+    fileFilter: courseFileFilter,
+});
+
+export const uploadCourseFileMemory = multer({
+    storage: multer.memoryStorage(),
+    limits: {
+        fileSize: 25 * 1024 * 1024, // 25MB
     },
+    fileFilter: courseFileFilter,
 });
 
 export const inferMaterialType = (
@@ -125,15 +147,16 @@ export const handleOptionalCourseFileUpload = (
         return next();
     }
 
-    uploadCourseFile.any()(req, res, (err: any) => {
+    const activeUploader = isCloudinaryConfigured() ? uploadCourseFileMemory : uploadCourseFile;
+    activeUploader.any()(req, res, (err: any) => {
         if (err) {
             const isSizeError = err?.code === "LIMIT_FILE_SIZE";
             return res.status(400).json({
                 statusCode: 400,
-                errorCode: isSizeError ? "FILE_TOO_LARGE" : "UPLOAD_ERROR",
+                errorCode: "FILE_TOO_LARGE_OR_INVALID_TYPE",
                 message: isSizeError
                     ? "Dung lượng tệp vượt quá giới hạn cho phép (tối đa 25MB)."
-                    : err?.message || "Tải tệp lên thất bại.",
+                    : err?.message || "Định dạng hoặc dung lượng tệp không hợp lệ.",
             });
         }
 
@@ -159,5 +182,71 @@ export const buildUploadedFilePayload = (req: Request, file: Express.Multer.File
         mimeType: file.mimetype,
         size: file.size,
         materialType: inferMaterialType(originalName, file.mimetype),
+    };
+};
+
+export const resolveUploadedFilePayload = async (
+    req: Request,
+    file: Express.Multer.File,
+    scope: string = "GENERAL"
+) => {
+    const originalName = normalizeOriginalName(file.originalname);
+
+    if (isCloudinaryConfigured() && file.buffer) {
+        const cleanScope = scope.toLowerCase().replace(/[^a-z0-9_-]/g, "") || "general";
+        const cloudRes = await uploadBufferToCloudinary(file.buffer, {
+            originalName,
+            mimeType: file.mimetype,
+            folder: `preskool/${cleanScope}`,
+        });
+
+        return {
+            url: cloudRes.url,
+            path: cloudRes.url,
+            fileName: cloudRes.publicId,
+            storageKey: cloudRes.publicId,
+            provider: "CLOUDINARY" as const,
+            resourceType: cloudRes.resourceType,
+            originalName,
+            mimeType: file.mimetype,
+            size: file.size,
+            materialType: inferMaterialType(originalName, file.mimetype),
+        };
+    }
+
+    const localPayload = buildUploadedFilePayload(req, file);
+    return {
+        ...localPayload,
+        storageKey: file.filename,
+        provider: "LOCAL" as const,
+        resourceType: inferCloudinaryResourceType(file.mimetype, originalName),
+    };
+};
+
+export const persistUploadedFile = async (
+    req: Request,
+    file: Express.Multer.File,
+    uploadedById: string,
+    scope: string = "GENERAL"
+) => {
+    const payload = await resolveUploadedFilePayload(req, file, scope);
+    const saved = await prisma.uploadedFile.create({
+        data: {
+            originalName: payload.originalName,
+            mimeType: file.mimetype || "application/octet-stream",
+            sizeBytes: file.size,
+            storageKey: payload.storageKey,
+            url: payload.url,
+            uploadedById,
+            scope,
+        },
+    });
+    return {
+        ...payload,
+        id: saved.id,
+        storageKey: saved.storageKey,
+        sizeBytes: saved.sizeBytes,
+        scope: saved.scope,
+        uploadedAt: saved.createdAt,
     };
 };

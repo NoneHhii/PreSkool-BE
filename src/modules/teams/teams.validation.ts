@@ -156,3 +156,20 @@ export const respondAppointmentSchema = z.object({
     meetingUrl: z.string().url().optional(),
     notes: z.string().optional()
 });
+
+export const updateChannelSchema = z.object({
+    displayName: z.string().min(1).optional(),
+    description: z.string().optional(),
+    type: z.enum(["PUBLIC", "PRIVATE"]).optional(),
+    isAnnouncementOnly: z.boolean().optional(),
+});
+
+export const channelMemberSchema = z.object({
+    userId: z.string().uuid(),
+});
+
+export const syncMeetingAttendanceSchema = z.object({
+    scheduleId: z.string().uuid().optional(),
+    minDurationSeconds: z.coerce.number().int().min(0).optional(),
+    minRatio: z.coerce.number().min(0).max(1).optional(),
+});

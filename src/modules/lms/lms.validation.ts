@@ -104,6 +104,8 @@ export const createQuestionBankSchema = z.object({
     testCases: z.any().optional()
 });
 
+export const updateQuestionBankSchema = createQuestionBankSchema.omit({ courseId: true }).partial();
+
 export const createQuizSchema = z.object({
     classId: z.string().uuid(),
     title: z.string().min(1),
@@ -121,6 +123,8 @@ export const createQuizSchema = z.object({
     questionMatrix: z.any().optional(), // { chapters: [...], difficulty: { EASY: 10, MEDIUM: 5, HARD: 2 } }
     questionIds: z.array(z.string().uuid()).optional()
 });
+
+export const updateQuizSchema = createQuizSchema.omit({ classId: true }).partial();
 
 export const startQuizSchema = z.object({
     password: z.string().optional()
@@ -172,12 +176,24 @@ export const createVirtualClassroomSchema = z.object({
     recordings: z.any().optional()
 });
 
-export const updateRecordingsSchema = z.object({
-    recordings: z.array(z.object({
-        title: z.string(),
-        url: z.string().url(),
+export const updateRecordingsSchema = z.union([
+    z.object({
+        recordings: z.array(z.object({
+            title: z.string(),
+            url: z.string().min(1),
+            duration: z.string().optional()
+        }))
+    }),
+    z.object({
+        recordingUrl: z.string().min(1),
+        title: z.string().optional(),
         duration: z.string().optional()
-    }))
+    })
+]);
+
+export const atRiskRemindersSchema = z.object({
+    studentIds: z.array(z.string().uuid()).optional(),
+    message: z.string().optional(),
 });
 
 // 5. Gradebook Weights

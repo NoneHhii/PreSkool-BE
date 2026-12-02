@@ -1,4 +1,5 @@
 import prisma from "../../config/prisma.ts";
+import { AppError } from "../../utils/errors.ts";
 
 // =============================================================================
 // 1. KHÔNG GIAN NHÓM & KÊNH (TEAMS & CHANNELS)
@@ -212,15 +213,32 @@ export const getTeamDetail = async (teamId: string, userId: string) => {
     };
 };
 
-export const createChannel = async (teamId: string, userId: string, data: any) => {
+export const createChannel = async (
+    teamId: string,
+    user: { userId: string; role: string },
+    data: any
+) => {
     const team = await prisma.team.findUnique({
         where: { id: teamId },
         include: { members: true }
     });
-    if (!team) throw new Error("Team not found");
+    if (!team) throw new AppError(404, "TEAM_NOT_FOUND", "Không tìm thấy nhóm Team.");
 
-    const userMember = team.members.find(m => m.userId === userId);
-    if (!userMember) throw new Error("Unauthorized");
+    if (
+        user.role === "STUDENT" &&
+        ["COURSE_CLASS", "CLASS", "HOMEROOM_CLASS"].includes(team.type)
+    ) {
+        throw new AppError(
+            403,
+            "TEAMS_STUDENT_ACTION_FORBIDDEN",
+            "Sinh viên không được phép tạo kênh trên nhóm lớp học phần hoặc lớp sinh hoạt."
+        );
+    }
+
+    const userMember = team.members.find(m => m.userId === user.userId);
+    if (!userMember && user.role !== "ADMIN") {
+        throw new AppError(403, "FORBIDDEN", "Bạn không phải thành viên của Team này.");
+    }
 
     let memberIds: string[] = data.memberIds || [];
 
@@ -237,7 +255,7 @@ export const createChannel = async (teamId: string, userId: string, data: any) =
     }
 
     // Always include creator and Team Owner
-    memberIds = Array.from(new Set([...memberIds, userId, team.ownerId]));
+    memberIds = Array.from(new Set([...memberIds, user.userId, team.ownerId]));
 
     return prisma.teamChannel.create({
         data: {
@@ -260,9 +278,30 @@ export const createChannel = async (teamId: string, userId: string, data: any) =
 // 2. PHÒNG HỌC ẢO & HỌP TRỰC TUYẾN (LIVE VIDEO CONFERENCING)
 // =============================================================================
 
-export const scheduleOrStartMeeting = async (userId: string, data: any) => {
+export const scheduleOrStartMeeting = async (
+    user: { userId: string; role: string },
+    data: any
+) => {
+    if (user.role === "STUDENT") {
+        throw new AppError(
+            403,
+            "TEAMS_STUDENT_ACTION_FORBIDDEN",
+            "Sinh viên không được phép tạo cuộc họp trên nhóm lớp học phần."
+        );
+    }
+
+    const userId = user.userId;
     const roomCode = `meet-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 6)}`;
     const meetingUrl = `https://meet.preskool.edu.vn/room/${roomCode}`;
+
+    let resolvedTeamId: string | undefined = data.teamId;
+    if (!resolvedTeamId && data.channelId) {
+        const ch = await prisma.teamChannel.findUnique({
+            where: { id: data.channelId },
+            select: { teamId: true },
+        });
+        if (ch) resolvedTeamId = ch.teamId;
+    }
 
     return prisma.$transaction(async (tx) => {
         const meeting = await tx.teamMeeting.create({
@@ -270,7 +309,7 @@ export const scheduleOrStartMeeting = async (userId: string, data: any) => {
                 title: data.title,
                 hostId: userId,
                 channelId: data.channelId,
-                teamId: data.teamId,
+                teamId: resolvedTeamId,
                 startTime: new Date(data.startTime),
                 endTime: data.endTime ? new Date(data.endTime) : undefined,
                 actualStartTime: new Date(),
@@ -281,9 +320,35 @@ export const scheduleOrStartMeeting = async (userId: string, data: any) => {
             }
         });
 
+        if (resolvedTeamId) {
+            const team = await tx.team.findUnique({
+                where: { id: resolvedTeamId },
+                select: { classId: true },
+            });
+            if (team?.classId) {
+                const existingVc = await tx.virtualClassroom.findFirst({
+                    where: { teamMeetingId: meeting.id },
+                    select: { id: true },
+                });
+                if (!existingVc) {
+                    await tx.virtualClassroom.create({
+                        data: {
+                            classId: team.classId,
+                            title: data.title,
+                            platform: "PRESKOOL_TEAMS",
+                            meetingUrl,
+                            teamMeetingId: meeting.id,
+                            startTime: new Date(data.startTime),
+                            endTime: data.endTime ? new Date(data.endTime) : undefined,
+                        },
+                    });
+                }
+            }
+        }
+
         // Broadcast to Activity Feed of team members
-        if (data.teamId) {
-            const members = await tx.teamMember.findMany({ where: { teamId: data.teamId } });
+        if (resolvedTeamId) {
+            const members = await tx.teamMember.findMany({ where: { teamId: resolvedTeamId } });
             for (const m of members) {
                 if (m.userId !== userId) {
                     await tx.activityFeedItem.create({
@@ -292,7 +357,7 @@ export const scheduleOrStartMeeting = async (userId: string, data: any) => {
                             title: `Cuộc họp mới đã bắt đầu!`,
                             content: `${data.title} đang diễn ra trực tuyến`,
                             type: "MEETING_STARTED",
-                            teamId: data.teamId,
+                            teamId: resolvedTeamId,
                             channelId: data.channelId,
                             meetingId: meeting.id
                         }
@@ -362,13 +427,15 @@ export const leaveMeeting = async (meetingId: string, userId: string) => {
 
     if (log) {
         const now = new Date();
-        const sessionMinutes = Math.max(1, Math.round((now.getTime() - new Date(log.joinedAt).getTime()) / 60000));
-        const totalDurationMinutes = log.totalDurationMinutes + sessionMinutes;
+        const sessionSeconds = Math.max(0, Math.round((now.getTime() - new Date(log.joinedAt).getTime()) / 1000));
+        const durationSeconds = (log.durationSeconds || 0) + sessionSeconds;
+        const totalDurationMinutes = Math.max(1, Math.round(durationSeconds / 60));
 
         await prisma.meetingAttendanceLog.update({
             where: { id: log.id },
             data: {
                 leftAt: now,
+                durationSeconds,
                 totalDurationMinutes
             }
         });
@@ -457,9 +524,20 @@ export const getPollResults = async (pollId: string) => {
     };
 };
 
-export const moderateMeeting = async (meetingId: string, hostId: string, data: any) => {
+export const moderateMeeting = async (
+    meetingId: string,
+    user: { userId: string; role: string },
+    data: any
+) => {
     const meeting = await prisma.teamMeeting.findUnique({ where: { id: meetingId } });
-    if (!meeting || meeting.hostId !== hostId) throw new Error("Only host can moderate meeting");
+    if (!meeting) throw new AppError(404, "MEETING_NOT_FOUND", "Không tìm thấy cuộc họp.");
+    if (user.role !== "ADMIN" && meeting.hostId !== user.userId) {
+        throw new AppError(
+            403,
+            "TEAMS_NOT_MEETING_HOST",
+            "Chỉ chủ trì cuộc họp hoặc Admin mới được quyền điều phối cuộc họp."
+        );
+    }
 
     return prisma.teamMeeting.update({
         where: { id: meetingId },
@@ -730,7 +808,11 @@ export const pinMessage = async (messageId: string, isChannelMessage: boolean, i
 // 4. GHI HÌNH BUỔI HỌC & ĐIỂM DANH TỰ ĐỘNG (RECORDING & AUTO-ATTENDANCE)
 // =============================================================================
 
-export const endMeetingAndProcessAttendance = async (meetingId: string, hostId: string, data: any) => {
+export const endMeetingAndProcessAttendance = async (
+    meetingId: string,
+    user: { userId: string; role: string },
+    data: any
+) => {
     const meeting = await prisma.teamMeeting.findUnique({
         where: { id: meetingId },
         include: {
@@ -739,8 +821,15 @@ export const endMeetingAndProcessAttendance = async (meetingId: string, hostId: 
         }
     });
 
-    if (!meeting) throw new Error("Meeting not found");
-    if (meeting.hostId !== hostId) throw new Error("Only host can end meeting");
+    if (!meeting) throw new AppError(404, "MEETING_NOT_FOUND", "Không tìm thấy cuộc họp.");
+    if (user.role !== "ADMIN" && meeting.hostId !== user.userId) {
+        throw new AppError(
+            403,
+            "TEAMS_NOT_MEETING_HOST",
+            "Chỉ chủ trì cuộc họp hoặc Admin mới được quyền kết thúc cuộc họp."
+        );
+    }
+    const hostId = user.userId;
 
     const now = new Date();
     const actualStartTime = meeting.actualStartTime || meeting.startTime;
@@ -853,36 +942,78 @@ export const getMeetingAttendanceReport = async (meetingId: string) => {
     const meeting = await prisma.teamMeeting.findUnique({
         where: { id: meetingId },
         include: {
+            team: { select: { id: true, classId: true, homeroomClassId: true } },
             attendances: {
                 include: {
-                    user: { select: { id: true, email: true, profile: { select: { fullName: true } } } },
-                    student: { select: { studentCode: true } }
+                    user: { select: { id: true, email: true, role: true, profile: { select: { fullName: true } } } },
+                    student: { select: { id: true, studentCode: true } }
                 }
             }
         }
     });
 
-    if (!meeting) throw new Error("Meeting not found");
+    if (!meeting) throw new AppError(404, "MEETING_NOT_FOUND", "Không tìm thấy cuộc họp.");
 
     const actualStartTime = meeting.actualStartTime || meeting.startTime;
     const actualEndTime = meeting.actualEndTime || new Date();
     const durationMinutes = Math.max(1, Math.round((actualEndTime.getTime() - new Date(actualStartTime).getTime()) / 60000));
 
-    return {
-        meetingId: meeting.id,
-        meetingTitle: meeting.title,
-        durationMinutes,
-        recordingUrl: meeting.recordingUrl,
-        attendances: meeting.attendances.map(a => ({
+    const rowsByUserId = new Map<string, any>();
+    for (const a of meeting.attendances) {
+        const seconds = a.durationSeconds || a.totalDurationMinutes * 60;
+        rowsByUserId.set(a.userId, {
             userId: a.userId,
-            fullName: a.user.profile?.fullName,
+            studentId: a.studentId,
+            fullName: a.user.profile?.fullName || a.user.email,
             studentCode: a.student?.studentCode || "N/A",
             joinedAt: a.joinedAt,
             leftAt: a.leftAt,
+            durationSeconds: seconds,
             totalDurationMinutes: a.totalDurationMinutes,
-            presencePercent: Math.min(100, Math.round((a.totalDurationMinutes / durationMinutes) * 100)),
+            presencePercent: Math.min(100, Math.round((seconds / (durationMinutes * 60)) * 100)),
             status: a.status
-        }))
+        });
+    }
+
+    // Merge full enrolled class roster so absent students appear with ABSENT and 0 duration
+    if (meeting.team?.classId) {
+        const enrollments = await prisma.classStudent.findMany({
+            where: { classId: meeting.team.classId, registrationStatus: "ENROLLED" },
+            include: {
+                student: {
+                    include: {
+                        user: { select: { id: true, email: true, profile: { select: { fullName: true } } } }
+                    }
+                }
+            }
+        });
+
+        for (const enr of enrollments) {
+            const uid = enr.student.userId;
+            if (!rowsByUserId.has(uid)) {
+                rowsByUserId.set(uid, {
+                    userId: uid,
+                    studentId: enr.studentId,
+                    fullName: enr.student.user.profile?.fullName || enr.student.user.email,
+                    studentCode: enr.student.studentCode,
+                    joinedAt: null,
+                    leftAt: null,
+                    durationSeconds: 0,
+                    totalDurationMinutes: 0,
+                    presencePercent: 0,
+                    status: "ABSENT"
+                });
+            }
+        }
+    }
+
+    return {
+        meetingId: meeting.id,
+        meetingTitle: meeting.title,
+        classId: meeting.team?.classId || null,
+        durationMinutes,
+        recordingUrl: meeting.recordingUrl,
+        attendances: Array.from(rowsByUserId.values())
     };
 };
 
@@ -1180,4 +1311,270 @@ export const markActivityFeedRead = async (itemId: string, userId: string) => {
         where: { id: itemId },
         data: { isRead: true }
     });
+};
+
+// =============================================================================
+// 7. TEAMS P3: SYNC ATTENDANCE, GOVERNANCE, CHANNEL MEMBERS & HOOK
+// =============================================================================
+export const syncMeetingAttendanceToErp = async (
+    meetingId: string,
+    user: { userId: string; role: string; teacherId?: string },
+    payload: { scheduleId?: string; minDurationSeconds?: number; minRatio?: number }
+) => {
+    const meeting = await prisma.teamMeeting.findUnique({
+        where: { id: meetingId },
+        include: {
+            team: { include: { class: true } },
+            attendances: true,
+        },
+    });
+    if (!meeting) throw new AppError(404, "MEETING_NOT_FOUND", "Không tìm thấy cuộc họp.");
+    if (!meeting.team?.classId) {
+        throw new AppError(400, "MEETING_NOT_LINKED_TO_CLASS", "Cuộc họp này không gắn với lớp học phần ERP nào.");
+    }
+    if (
+        user.role !== "ADMIN" &&
+        meeting.hostId !== user.userId &&
+        meeting.team.class?.teacherId !== user.teacherId
+    ) {
+        throw new AppError(403, "TEAMS_NOT_MEETING_HOST", "Bạn không có quyền đồng bộ điểm danh từ cuộc họp này.");
+    }
+
+    const classId = meeting.team.classId;
+    let schedule: any = null;
+    if (payload.scheduleId) {
+        schedule = await prisma.schedule.findFirst({
+            where: { id: payload.scheduleId, classId },
+        });
+    } else {
+        const refDate = new Date(meeting.startTime);
+        const dayStart = new Date(refDate);
+        dayStart.setHours(0, 0, 0, 0);
+        const dayEnd = new Date(refDate);
+        dayEnd.setHours(23, 59, 59, 999);
+        schedule = await prisma.schedule.findFirst({
+            where: { classId, date: { gte: dayStart, lte: dayEnd }, status: "ACTIVE" },
+        });
+        if (!schedule) {
+            schedule = await prisma.schedule.findFirst({
+                where: { classId, status: "ACTIVE" },
+                orderBy: { date: "asc" },
+            });
+        }
+    }
+
+    if (!schedule) {
+        throw new AppError(404, "SCHEDULE_NOT_FOUND", "Không tìm thấy buổi học ERP để đồng bộ điểm danh.");
+    }
+    if (schedule.attendanceLocked) {
+        throw new AppError(423, "ATTENDANCE_LOCKED", "Buổi học ERP đã bị khóa điểm danh, không thể đồng bộ ghi đè.");
+    }
+
+    const actualStart = meeting.actualStartTime || meeting.startTime;
+    const actualEnd = meeting.actualEndTime || new Date();
+    const meetingDurationSec = Math.max(60, Math.round((actualEnd.getTime() - new Date(actualStart).getTime()) / 1000));
+    const minSeconds =
+        payload.minDurationSeconds !== undefined
+            ? payload.minDurationSeconds
+            : Math.min(300, Math.round(meetingDurationSec * (payload.minRatio ?? 0.5)));
+
+    const enrolledStudents = await prisma.classStudent.findMany({
+        where: { classId, registrationStatus: "ENROLLED" },
+        select: { studentId: true, student: { select: { userId: true } } },
+    });
+
+    const logByUser = new Map(meeting.attendances.map((l) => [l.userId, l]));
+    let syncedCount = 0;
+    let presentCount = 0;
+    let absentCount = 0;
+
+    await prisma.$transaction(async (tx) => {
+        for (const enr of enrolledStudents) {
+            const log = logByUser.get(enr.student.userId);
+            const attendedSec = log ? (log.durationSeconds || log.totalDurationMinutes * 60) : 0;
+            const status = log && attendedSec >= minSeconds ? "PRESENT" : "ABSENT";
+
+            const existingAtt = await tx.attendance.findUnique({
+                where: { scheduleId_studentId: { scheduleId: schedule.id, studentId: enr.studentId } },
+            });
+
+            if (existingAtt?.status === "EXCUSED") {
+                syncedCount++;
+                continue;
+            }
+
+            await tx.attendance.upsert({
+                where: { scheduleId_studentId: { scheduleId: schedule.id, studentId: enr.studentId } },
+                update: {
+                    status,
+                    notes: `Đồng bộ điểm danh từ Teams (${attendedSec}s / ngưỡng ${minSeconds}s)`,
+                },
+                create: {
+                    scheduleId: schedule.id,
+                    studentId: enr.studentId,
+                    status,
+                    notes: `Đồng bộ điểm danh từ Teams (${attendedSec}s / ngưỡng ${minSeconds}s)`,
+                },
+            });
+
+            if (status === "PRESENT") presentCount++;
+            else absentCount++;
+            syncedCount++;
+        }
+
+        await tx.teamMeeting.update({
+            where: { id: meetingId },
+            data: { syncedToErpAttendance: true },
+        });
+    });
+
+    return {
+        meetingId,
+        scheduleId: schedule.id,
+        syncedCount,
+        presentCount,
+        absentCount,
+        minDurationSeconds: minSeconds,
+    };
+};
+
+export const getAdminAllTeams = async (search?: string) => {
+    const where: any = {};
+    if (search && search.trim()) {
+        where.OR = [
+            { name: { contains: search.trim(), mode: "insensitive" } },
+            { code: { contains: search.trim(), mode: "insensitive" } },
+        ];
+    }
+
+    return prisma.team.findMany({
+        where,
+        include: {
+            class: { include: { course: true } },
+            homeroomClass: true,
+            _count: { select: { members: true, channels: true, meetings: true } },
+        },
+        orderBy: { createdAt: "desc" },
+    });
+};
+
+export const deleteTeam = async (teamId: string) => {
+    const existing = await prisma.team.findUnique({ where: { id: teamId } });
+    if (!existing) throw new AppError(404, "TEAM_NOT_FOUND", "Không tìm thấy nhóm Teams.");
+    await prisma.team.delete({ where: { id: teamId } });
+    return { deletedId: teamId };
+};
+
+const assertCanManageChannel = async (channelId: string, actor: { userId: string; role: string }) => {
+    const channel = await prisma.teamChannel.findUnique({
+        where: { id: channelId },
+        include: { team: { include: { members: true } } },
+    });
+    if (!channel) throw new AppError(404, "CHANNEL_NOT_FOUND", "Không tìm thấy kênh thảo luận.");
+
+    if (actor.role !== "ADMIN") {
+        const member = channel.team.members.find((m) => m.userId === actor.userId);
+        if (!member || !["OWNER", "MODERATOR"].includes(member.role)) {
+            throw new AppError(403, "FORBIDDEN", "Bạn không có quyền quản trị kênh này.");
+        }
+    }
+    return channel;
+};
+
+export const updateChannel = async (channelId: string, data: any, actor: { userId: string; role: string }) => {
+    await assertCanManageChannel(channelId, actor);
+    return prisma.teamChannel.update({
+        where: { id: channelId },
+        data: {
+            ...(data.displayName !== undefined ? { displayName: data.displayName } : {}),
+            ...(data.description !== undefined ? { description: data.description } : {}),
+            ...(data.type !== undefined ? { type: data.type } : {}),
+            ...(data.isAnnouncementOnly !== undefined ? { isAnnouncementOnly: data.isAnnouncementOnly } : {}),
+        },
+    });
+};
+
+export const deleteChannel = async (channelId: string, actor: { userId: string; role: string }) => {
+    await assertCanManageChannel(channelId, actor);
+    await prisma.teamChannel.delete({ where: { id: channelId } });
+    return { deletedId: channelId };
+};
+
+export const getChannelMembers = async (channelId: string) => {
+    const channel = await prisma.teamChannel.findUnique({ where: { id: channelId } });
+    if (!channel) throw new AppError(404, "CHANNEL_NOT_FOUND", "Không tìm thấy kênh thảo luận.");
+
+    return prisma.channelMember.findMany({
+        where: { channelId },
+        include: {
+            user: {
+                select: { id: true, email: true, role: true, profile: { select: { fullName: true, avatarUrl: true } } },
+            },
+        },
+    });
+};
+
+export const addChannelMember = async (
+    channelId: string,
+    targetUserId: string,
+    actor: { userId: string; role: string }
+) => {
+    await assertCanManageChannel(channelId, actor);
+    return prisma.channelMember.upsert({
+        where: { channelId_userId: { channelId, userId: targetUserId } },
+        update: {},
+        create: { channelId, userId: targetUserId },
+    });
+};
+
+export const removeChannelMember = async (
+    channelId: string,
+    targetUserId: string,
+    actor: { userId: string; role: string }
+) => {
+    await assertCanManageChannel(channelId, actor);
+    await prisma.channelMember.deleteMany({
+        where: { channelId, userId: targetUserId },
+    });
+    return { removedUserId: targetUserId };
+};
+
+export const deleteChannelMessage = async (messageId: string, actor: { userId: string; role: string }) => {
+    const msg = await prisma.teamMessage.findUnique({
+        where: { id: messageId },
+        include: { channel: { include: { team: { include: { members: true } } } } },
+    });
+    if (!msg) throw new AppError(404, "MESSAGE_NOT_FOUND", "Không tìm thấy tin nhắn.");
+
+    const isModerator = msg.channel.team.members.some(
+        (m) => m.userId === actor.userId && ["OWNER", "MODERATOR"].includes(m.role)
+    );
+    if (actor.role !== "ADMIN" && msg.senderId !== actor.userId && !isModerator) {
+        throw new AppError(403, "FORBIDDEN", "Bạn không có quyền xóa tin nhắn này.");
+    }
+
+    await prisma.teamMessage.delete({ where: { id: messageId } });
+    return { deletedId: messageId };
+};
+
+export const syncStudentTeamMembership = async (
+    classId: string,
+    studentUserId: string,
+    action: "ADD" | "REMOVE"
+) => {
+    const team = await prisma.team.findFirst({ where: { classId }, select: { id: true } });
+    if (!team) return { synced: false };
+
+    if (action === "ADD") {
+        await prisma.teamMember.upsert({
+            where: { teamId_userId: { teamId: team.id, userId: studentUserId } },
+            update: {},
+            create: { teamId: team.id, userId: studentUserId, role: "MEMBER" },
+        });
+    } else {
+        await prisma.teamMember.deleteMany({
+            where: { teamId: team.id, userId: studentUserId, role: "MEMBER" },
+        });
+    }
+    return { synced: true, teamId: team.id };
 };

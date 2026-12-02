@@ -58,3 +58,60 @@ export const requireTeacherPosition = (
         next();
     };
 };
+
+/**
+ * Blocks write operations when user is an Auditor (read-only).
+ */
+export const requireNotAuditor = (
+    req: AuthRequest,
+    res: Response,
+    next: NextFunction
+) => {
+    if (req.user?.isAuditor) {
+        return res.status(403).json({
+            statusCode: 403,
+            errorCode: "AUDITOR_READ_ONLY",
+            message: "Tài khoản ở chế độ Auditor chỉ được xem, không có quyền ghi.",
+        });
+    }
+    next();
+};
+
+/**
+ * Allows ADMIN or TEACHER with specific TeacherPosition(s).
+ */
+export const requireAdminOrPosition = (
+    ...positions: TeacherPosition[]
+) => {
+    return (
+        req: AuthRequest,
+        res: Response,
+        next: NextFunction
+    ) => {
+        if (!req.user) {
+            return res.status(401).json({
+                statusCode: 401,
+                errorCode: "UNAUTHORIZED",
+                message: "Vui lòng đăng nhập để tiếp tục.",
+            });
+        }
+
+        if (req.user.role === "ADMIN") {
+            return next();
+        }
+
+        if (
+            req.user.role === "TEACHER" &&
+            req.user.teacher &&
+            positions.includes(req.user.teacher.position)
+        ) {
+            return next();
+        }
+
+        return res.status(403).json({
+            statusCode: 403,
+            errorCode: "FORBIDDEN",
+            message: `Bạn không có quyền truy cập chức năng này (yêu cầu ADMIN hoặc ${positions.join(", ")}).`,
+        });
+    };
+};

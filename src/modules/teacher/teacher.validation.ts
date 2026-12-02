@@ -2,10 +2,10 @@ import { z } from "zod";
 
 export const rescheduleRequestSchema = z.object({
     scheduleId: z.string().uuid(),
-    newDate: z.string().datetime().optional(),
+    newDate: z.string().optional(),
     newShift: z.string().optional(),
     newRoom: z.string().optional(),
-    reason: z.string().min(10)
+    reason: z.string().min(5)
 });
 
 export const rollCallSchema = z.object({

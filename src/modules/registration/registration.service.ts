@@ -1,5 +1,17 @@
 import prisma from "../../config/prisma.ts";
 import { AppError } from "../../utils/errors.ts";
+import { syncStudentTeamMembership } from "../teams/teams.service.ts";
+
+const syncStudentTeamSafe = async (classId: string, studentId: string, action: "ADD" | "REMOVE") => {
+    try {
+        const student = await prisma.student.findUnique({ where: { id: studentId }, select: { userId: true } });
+        if (student?.userId) {
+            await syncStudentTeamMembership(classId, student.userId, action);
+        }
+    } catch {
+        // Non-blocking side effect for Teams auto-membership
+    }
+};
 
 export type ComputedPeriodStatus = "UPCOMING" | "OPEN" | "CLOSED";
 
@@ -81,6 +93,34 @@ export const getRegistrationPeriods = async () => {
         ...p,
         status: computePeriodStatus(p),
     }));
+};
+
+export const updateRegistrationPeriod = async (
+    id: string,
+    data: { name?: string; startTime?: string; endTime?: string; minCredits?: number; maxCredits?: number; type?: any }
+) => {
+    const existing = await prisma.registrationPeriod.findUnique({ where: { id } });
+    if (!existing) throw new AppError(404, "PERIOD_NOT_FOUND", "Không tìm thấy đợt đăng ký học phần.");
+
+    const updated = await prisma.registrationPeriod.update({
+        where: { id },
+        data: {
+            ...data,
+            ...(data.startTime ? { startTime: new Date(data.startTime) } : {}),
+            ...(data.endTime ? { endTime: new Date(data.endTime) } : {}),
+        },
+    });
+    return { ...updated, status: computePeriodStatus(updated) };
+};
+
+export const deleteRegistrationPeriod = async (id: string) => {
+    const existing = await prisma.registrationPeriod.findUnique({ where: { id } });
+    if (!existing) throw new AppError(404, "PERIOD_NOT_FOUND", "Không tìm thấy đợt đăng ký học phần.");
+    const status = computePeriodStatus(existing);
+    if (status !== "UPCOMING") {
+        throw new AppError(400, "PERIOD_NOT_UPCOMING", "Chỉ được phép xóa đợt đăng ký chưa bắt đầu (UPCOMING).");
+    }
+    return prisma.registrationPeriod.delete({ where: { id } });
 };
 
 export const updatePeriodStatus = async (id: string, status: "OPEN" | "CLOSED") => {
@@ -225,7 +265,7 @@ export const getAvailableClasses = async (
     const classes = await prisma.class.findMany({
         where: classWhere,
         include: {
-            course: true,
+            course: { include: { prerequisites: { select: { id: true, code: true, name: true } } } },
             teacher: {
                 include: {
                     user: { include: { profile: true } },
@@ -259,6 +299,10 @@ export const getAvailableClasses = async (
                     students: { where: { registrationStatus: "ENROLLED" } },
                 },
             },
+            students: {
+                where: { registrationStatus: "WAITLISTED" },
+                select: { studentId: true, waitlistPosition: true },
+            },
         },
         orderBy: { code: "asc" },
     });
@@ -267,30 +311,41 @@ export const getAvailableClasses = async (
     const enrolledClassIds = new Set<string>();
     const enrolledCourseIds = new Set<string>();
     const enrolledGroupByClassId = new Map<string, string | null>();
+    const passedCourseIds = new Set<string>();
     const busySlots = new Map<string, string>(); // "YYYY-MM-DD|shift" -> class.code
     let debtStatus = { blocked: false, reason: null as string | null };
 
     if (user.role === "STUDENT" && user.studentId) {
         debtStatus = await checkTuitionDebtBlock(user.studentId, targetAcademicYear, targetSemester);
 
-        const myEnrollments = await prisma.classStudent.findMany({
-            where: {
-                studentId: user.studentId,
-                registrationStatus: "ENROLLED",
-                class: {
-                    academicYear: targetAcademicYear,
-                    semester: targetSemester,
-                },
-            },
-            include: {
-                class: {
-                    include: {
-                        course: true,
-                        schedules: { where: { status: { not: "SUSPENDED" } } },
+        const [myEnrollments, myPassedGrades] = await Promise.all([
+            prisma.classStudent.findMany({
+                where: {
+                    studentId: user.studentId,
+                    registrationStatus: "ENROLLED",
+                    class: {
+                        academicYear: targetAcademicYear,
+                        semester: targetSemester,
                     },
                 },
-            },
-        });
+                include: {
+                    class: {
+                        include: {
+                            course: true,
+                            schedules: { where: { status: { not: "SUSPENDED" } } },
+                        },
+                    },
+                },
+            }),
+            prisma.grade.findMany({
+                where: { studentId: user.studentId, isPassed: true, gradeStatus: "PUBLISHED" },
+                include: { class: { select: { courseId: true } } },
+            }),
+        ]);
+
+        for (const g of myPassedGrades) {
+            passedCourseIds.add(g.class.courseId);
+        }
 
         for (const enr of myEnrollments) {
             enrolledClassIds.add(enr.classId);
@@ -418,6 +473,15 @@ export const getAvailableClasses = async (
                       .join(" | ")}`
                 : theoryScheduleSummary;
 
+        const missingPrerequisites = cls.course.prerequisites
+            .filter((p) => user.role === "STUDENT" && !passedCourseIds.has(p.id))
+            .map((p) => `${p.code} - ${p.name}`);
+        const prerequisitesMet = missingPrerequisites.length === 0;
+        const myWaitlistEntry =
+            user.role === "STUDENT" && user.studentId
+                ? cls.students.find((w) => w.studentId === user.studentId)
+                : null;
+
         return {
             id: cls.id,
             code: cls.code,
@@ -438,7 +502,14 @@ export const getAvailableClasses = async (
                   }
                 : null,
             enrolledCount,
+            minCapacity: cls.minCapacity,
             maxCapacity: cls.maxCapacity,
+            classStatus: cls.status,
+            waitlistCount: cls.students.length,
+            isWaitlisted: Boolean(myWaitlistEntry),
+            waitlistPosition: myWaitlistEntry?.waitlistPosition ?? null,
+            prerequisitesMet,
+            missingPrerequisites,
             isEnrolled,
             requiresPracticeGroup: practiceGroups.length > 0,
             myPracticeGroupId,
@@ -535,6 +606,12 @@ export const autoEnrollBatch = async (homeroomClassId: string, classIds: string[
         }
     });
 
+    for (const classId of classIds) {
+        for (const student of students) {
+            await syncStudentTeamMembership(classId, student.userId, "ADD").catch(() => undefined);
+        }
+    }
+
     return {
         enrolledCount,
         skippedCount: skippedDetails.length,
@@ -548,7 +625,7 @@ export const enrollStudent = async (
     isOverride: boolean = false,
     practiceGroupId?: string
 ) => {
-    return prisma.$transaction(async (tx) => {
+    const resultData = await prisma.$transaction(async (tx) => {
         // Lock class row to prevent concurrent over-enrollment race condition
         await tx.$queryRaw`SELECT id FROM "Class" WHERE id = ${classId} FOR UPDATE`;
 
@@ -771,6 +848,9 @@ export const enrollStudent = async (
             enrollment,
         };
     });
+
+    await syncStudentTeamSafe(classId, studentId, "ADD");
+    return resultData;
 };
 
 export const switchPracticeGroup = async (
@@ -822,7 +902,7 @@ export const switchPracticeGroup = async (
         if (freshCount >= targetGroup.maxCapacity) {
             throw new AppError(
                 409,
-                "PRACTICE_GROUP_FULL",
+                "PRACTICE_GROUP_CONFLICT",
                 `${targetGroup.name} đã đủ sĩ số (${freshCount}/${targetGroup.maxCapacity}).`
             );
         }
@@ -855,7 +935,7 @@ export const switchPracticeGroup = async (
 
         const conflict = findFirstScheduleConflict(targetGroup.schedules, busySlots);
         if (conflict) {
-            throw new AppError(409, "SCHEDULE_CONFLICT", conflict);
+            throw new AppError(409, "PRACTICE_GROUP_CONFLICT", conflict);
         }
 
         await tx.classStudent.update({
@@ -911,8 +991,26 @@ export const unenrollStudent = async (
 
     await prisma.classStudent.update({
         where: { id: enrollment.id },
-        data: { registrationStatus: "WITHDRAWN", practiceGroupId: null },
+        data: { registrationStatus: "WITHDRAWN", withdrawnAt: new Date(), practiceGroupId: null },
     });
+
+    // Notify first waitlisted student if any
+    const firstWaitlisted = await prisma.classStudent.findFirst({
+        where: { classId, registrationStatus: "WAITLISTED" },
+        orderBy: [{ waitlistPosition: "asc" }, { enrolledAt: "asc" }],
+        include: { student: true },
+    });
+    if (firstWaitlisted) {
+        await prisma.unifiedNotification.create({
+            data: {
+                userId: firstWaitlisted.student.userId,
+                source: "ACADEMIC",
+                title: `Lớp ${targetClass.code} vừa có chỗ trống`,
+                content: `Lớp ${targetClass.course.name} (${targetClass.code}) vừa mở trống 1 chỗ. Bạn đang ở hàng chờ vị trí #${firstWaitlisted.waitlistPosition ?? 1}.`,
+                refId: classId,
+            },
+        });
+    }
 
     const [enrolledCount, remainingEnrollments] = await Promise.all([
         prisma.classStudent.count({ where: { classId, registrationStatus: "ENROLLED" } }),
@@ -934,10 +1032,132 @@ export const unenrollStudent = async (
         0
     );
 
+    await syncStudentTeamSafe(classId, studentId, "REMOVE");
+
     return {
         classId,
         classCode: targetClass.code,
         enrolledCount,
         currentEnrolledCredits,
     };
+};
+
+export const withdrawCourseOfficial = async (
+    studentId: string,
+    classId: string,
+    enforceMinCredits: boolean = false
+) => {
+    const targetClass = await prisma.class.findUnique({
+        where: { id: classId },
+        include: { course: true },
+    });
+    if (!targetClass) throw new AppError(404, "CLASS_NOT_FOUND", "Không tìm thấy lớp học phần.");
+
+    const enrollment = await prisma.classStudent.findUnique({
+        where: { classId_studentId: { classId, studentId } },
+    });
+    if (!enrollment || enrollment.registrationStatus !== "ENROLLED") {
+        throw new AppError(400, "NOT_ENROLLED", "Bạn chưa đăng ký lớp học phần này.");
+    }
+
+    if (enforceMinCredits) {
+        const period = await getActiveRegistrationPeriod(targetClass.academicYear, targetClass.semester);
+        if (period) {
+            const currentEnrolled = await prisma.classStudent.findMany({
+                where: {
+                    studentId,
+                    registrationStatus: "ENROLLED",
+                    class: { academicYear: targetClass.academicYear, semester: targetClass.semester },
+                },
+                include: { class: { include: { course: true } } },
+            });
+            const remaining = currentEnrolled
+                .filter((e) => e.classId !== classId)
+                .reduce((s, e) => s + e.class.course.credits, 0);
+            if (remaining < period.minCredits) {
+                throw new AppError(
+                    409,
+                    "REGISTRATION_MIN_CREDITS_VIOLATION",
+                    `Rút môn này sẽ làm tổng tín chỉ (${remaining}) thấp hơn mức tối thiểu (${period.minCredits} TC).`
+                );
+            }
+        }
+    }
+
+    await prisma.$transaction(async (tx) => {
+        await tx.classStudent.update({
+            where: { id: enrollment.id },
+            data: {
+                registrationStatus: "WITHDRAWN",
+                withdrawnAt: new Date(),
+                practiceGroupId: null,
+            },
+        });
+
+        await tx.grade.upsert({
+            where: { classId_studentId: { classId, studentId } },
+            update: { letterGrade: "W", isPassed: false, gradeStatus: "PUBLISHED", publishedAt: new Date() },
+            create: {
+                classId,
+                studentId,
+                letterGrade: "W",
+                isPassed: false,
+                gradeStatus: "PUBLISHED",
+                publishedAt: new Date(),
+            },
+        });
+
+        return { classId, classCode: targetClass.code, status: "WITHDRAWN", letterGrade: "W" };
+    });
+
+    await syncStudentTeamSafe(classId, studentId, "REMOVE");
+    return { classId, classCode: targetClass.code, status: "WITHDRAWN", letterGrade: "W" };
+};
+
+export const joinWaitlist = async (studentId: string, classId: string) => {
+    const cls = await prisma.class.findUnique({
+        where: { id: classId },
+        include: {
+            _count: { select: { students: { where: { registrationStatus: "ENROLLED" } } } },
+        },
+    });
+    if (!cls) throw new AppError(404, "CLASS_NOT_FOUND", "Không tìm thấy lớp học phần.");
+
+    const existing = await prisma.classStudent.findUnique({
+        where: { classId_studentId: { classId, studentId } },
+    });
+    if (existing?.registrationStatus === "ENROLLED") {
+        throw new AppError(409, "ALREADY_ENROLLED_COURSE", "Bạn đã đăng ký lớp này rồi.");
+    }
+    if (existing?.registrationStatus === "WAITLISTED") {
+        return existing;
+    }
+
+    const maxPos = await prisma.classStudent.aggregate({
+        where: { classId, registrationStatus: "WAITLISTED" },
+        _max: { waitlistPosition: true },
+    });
+    const position = (maxPos._max.waitlistPosition ?? 0) + 1;
+
+    return prisma.classStudent.upsert({
+        where: { classId_studentId: { classId, studentId } },
+        update: { registrationStatus: "WAITLISTED", waitlistPosition: position },
+        create: {
+            classId,
+            studentId,
+            registrationStatus: "WAITLISTED",
+            waitlistPosition: position,
+        },
+    });
+};
+
+export const leaveWaitlist = async (studentId: string, classId: string) => {
+    const existing = await prisma.classStudent.findUnique({
+        where: { classId_studentId: { classId, studentId } },
+    });
+    if (!existing || existing.registrationStatus !== "WAITLISTED") {
+        throw new AppError(400, "NOT_IN_WAITLIST", "Bạn không nằm trong danh sách chờ của lớp này.");
+    }
+    await prisma.classStudent.delete({ where: { id: existing.id } });
+    return { classId, removed: true };
 };

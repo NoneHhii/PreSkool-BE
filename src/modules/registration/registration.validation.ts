@@ -11,6 +11,15 @@ export const createRegistrationPeriodSchema = z.object({
     type: z.enum(["NORMAL", "RETAKE", "ADJUSTMENT"]).default("NORMAL"),
 });
 
+export const updateRegistrationPeriodSchema = z.object({
+    name: z.string().min(2).optional(),
+    startTime: z.string().datetime().optional(),
+    endTime: z.string().datetime().optional(),
+    minCredits: z.number().int().min(0).optional(),
+    maxCredits: z.number().int().min(1).optional(),
+    type: z.enum(["NORMAL", "RETAKE", "ADJUSTMENT"]).optional(),
+});
+
 export const updateRegistrationPeriodStatusSchema = z.object({
     status: z.enum(["OPEN", "CLOSED"]),
 });
@@ -18,6 +27,7 @@ export const updateRegistrationPeriodStatusSchema = z.object({
 export const autoEnrollBatchSchema = z.object({
     homeroomClassId: z.string().uuid(),
     classIds: z.array(z.string().uuid()).min(1),
+    practiceGroupMap: z.record(z.string(), z.string().uuid()).optional(),
 });
 
 export const enrollManualOverrideSchema = z.object({

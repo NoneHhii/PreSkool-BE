@@ -39,7 +39,29 @@ export const generateBatchInvoiceSchema = z.object({
 
 export const processPaymentSchema = z.object({
     invoiceId: z.string().uuid(),
-    amount: z.number().positive("Số tiền thanh toán phải lớn hơn 0"),
+    amount: z.number(),
     paymentMethod: z.enum(["CASH", "BANK_TRANSFER", "VNPAY", "MOMO"]),
     transactionRef: z.string().optional(),
+});
+
+export const studentPaymentIntentSchema = z.object({
+    invoiceId: z.string().uuid(),
+    amount: z.number(),
+    paymentMethod: z.enum(["BANK_TRANSFER", "VNPAY", "MOMO", "CASH"]),
+    transactionRef: z.string().optional(),
+    proofUrl: z.string().optional(),
+});
+
+export const createPolicyExemptionSchema = z.object({
+    policyCode: z.string().min(2).max(50),
+    name: z.string().min(2),
+    discountPercent: z.coerce.number().min(0).max(100),
+    description: z.string().optional(),
+    isActive: z.boolean().optional(),
+});
+
+export const updatePolicyExemptionSchema = createPolicyExemptionSchema.partial();
+
+export const rejectPaymentSchema = z.object({
+    reason: z.string().min(2).optional(),
 });

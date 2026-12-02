@@ -14,8 +14,11 @@ import teacherRoute from "./src/modules/teacher/teacher.route.ts"
 import lmsRoute from "./src/modules/lms/lms.route.ts"
 import advisorRoute from "./src/modules/advisor/advisor.route.ts"
 import teamsRoute from "./src/modules/teams/teams.route.ts"
+import notificationRoute from "./src/modules/notification/notification.route.ts"
+import fileRoute from "./src/modules/file/file.route.ts"
 import { authenticate } from "./src/middleware/auth.middleware.ts";
-import { handleOptionalCourseFileUpload } from "./src/config/upload.ts";
+import { requireNotAuditor } from "./src/middleware/role.middleware.ts";
+import { handleOptionalCourseFileUpload, UPLOAD_ROOT_DIR } from "./src/config/upload.ts";
 import { uploadFile as uploadLmsFileHandler } from "./src/modules/lms/lms.controller.ts";
 
 const app = express();
@@ -30,7 +33,7 @@ app.use(cors({
 }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
-app.use("/uploads", express.static(path.resolve(process.cwd(), "uploads")));
+app.use("/uploads", express.static(UPLOAD_ROOT_DIR));
 
 app.get(["/", "/health", "/api/health"], (req, res) => {
     res.json({
@@ -50,8 +53,10 @@ app.use("/api/v1/finance", financeRoute);
 app.use("/api/v1/affairs", affairsRoute);
 app.use("/api/v1/teacher", teacherRoute);
 app.use("/api/v1/lms", lmsRoute);
-app.post("/api/v1/upload", authenticate, handleOptionalCourseFileUpload, uploadLmsFileHandler);
+app.post("/api/v1/upload", authenticate, requireNotAuditor, handleOptionalCourseFileUpload, uploadLmsFileHandler);
+app.use("/api/v1/files", fileRoute);
 app.use("/api/v1/advisor", advisorRoute);
 app.use("/api/v1/teams", teamsRoute);
+app.use("/api/v1/notifications", notificationRoute);
 
 export default app;

@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 import * as academicService from "./academic.service.ts";
+import * as extService from "./academic.extensions.service.ts";
 import * as validation from "./academic.validation.ts";
 import prisma from "../../config/prisma.ts";
 import { handleControllerError } from "../../utils/errors.ts";
@@ -148,12 +149,20 @@ export const updateCourse = async (req: Request, res: Response) => {
 };
 
 // Classes
-export const getClasses = async (_req: Request, res: Response) => {
+export const getClasses = async (req: Request, res: Response) => {
     try {
-        const classes = await academicService.getClasses();
+        const user = (req as any).user;
+        const { mine, academicYear, semester, courseId, assignmentStatus } = req.query;
+        const classes = await academicService.getClasses(user, {
+            mine: mine === "true",
+            academicYear: academicYear as string | undefined,
+            semester: semester ? parseInt(semester as string, 10) : undefined,
+            courseId: courseId as string | undefined,
+            assignmentStatus: assignmentStatus as string | undefined,
+        });
         return res.status(200).json({ message: "Success", data: classes });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
@@ -228,8 +237,8 @@ export const addSchedule = async (req: Request, res: Response) => {
         if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
         const schedule = await academicService.addSchedule(result.data);
         return res.status(201).json({ message: "Schedule added", data: schedule });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
@@ -325,11 +334,16 @@ export const getStudentAttendanceStats = async (req: Request, res: Response) => 
 // Utilities & Teacher Management
 export const getStudents = async (req: Request, res: Response) => {
     try {
-        const homeroomClassId = req.query.homeroomClassId as string | undefined;
-        const students = await academicService.getStudents(homeroomClassId);
+        const { homeroomClassId, majorId, cohort, search } = req.query;
+        const students = await academicService.getStudents({
+            homeroomClassId: homeroomClassId as string | undefined,
+            majorId: majorId as string | undefined,
+            cohort: cohort as string | undefined,
+            search: search as string | undefined,
+        });
         return res.status(200).json({ message: "Success", data: students });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
@@ -478,8 +492,8 @@ export const addBulkSchedule = async (req: Request, res: Response) => {
         if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
         const scheduleResult = await academicService.addBulkSchedule(result.data);
         return res.status(201).json({ message: "Success", data: scheduleResult });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
@@ -561,11 +575,12 @@ export const updateClassTeacher = async (req: Request, res: Response) => {
     try {
         const { id } = req.params;
         const teacherId = req.body.teacherId;
+        const forceOverride = Boolean(req.body.forceOverride);
         if (!teacherId) return res.status(400).json({ message: "teacherId is required" });
-        const updated = await academicService.updateClassTeacher(id as string, teacherId);
+        const updated = await academicService.updateClassTeacher(id as string, teacherId, forceOverride);
         return res.status(200).json({ message: "Phân công giảng viên cho lớp thành công", data: updated });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
@@ -615,17 +630,21 @@ export const assignDepartmentClassTeacher = async (req: Request, res: Response) 
         const departmentId = (req as any).user?.teacher?.departmentId;
         if (!departmentId) return res.status(400).json({ message: "Tài khoản Trưởng bộ môn chưa được gắn Bộ môn" });
 
-        const classId = req.params.id as string;
-        const teacherId = req.body.teacherId as string;
+        const classId = (req.params.classId || req.params.id) as string;
+        const { teacherId, allowOverload, strictQualifiedCheck, strictConflictCheck } = req.body || {};
         if (!teacherId) return res.status(400).json({ message: "teacherId is required" });
 
-        const result = await academicService.assignTeacherToDepartmentClass(departmentId, classId, teacherId);
+        const result = await academicService.assignTeacherToDepartmentClass(departmentId, classId, teacherId, {
+            allowOverload,
+            strictQualifiedCheck,
+            strictConflictCheck,
+        });
         return res.status(200).json({
             message: result.warning ? `Phân công thành công (${result.warning})` : "Phân công giảng viên thành công",
             data: result
         });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
@@ -686,19 +705,21 @@ export const submitDepartmentApproval = async (req: Request, res: Response) => {
 
 export const getFacultyTeachingPlans = async (req: Request, res: Response) => {
     try {
-        const facultyId = (req as any).user?.teacher?.facultyId;
-        if (!facultyId) return res.status(400).json({ message: "Tài khoản Lãnh đạo Khoa chưa được gắn Khoa" });
+        const user = (req as any).user;
+        const facultyId = user?.teacher?.facultyId ?? (user?.role === "ADMIN" ? (req.query.facultyId as string | undefined) ?? null : undefined);
+        if (facultyId === undefined) return res.status(400).json({ message: "Tài khoản Lãnh đạo Khoa chưa được gắn Khoa" });
 
-        const { departmentId, academicYear, semester, assignmentStatus } = req.query;
+        const { departmentId, academicYear, semester, assignmentStatus, status } = req.query;
         const plans = await academicService.getFacultyTeachingPlans(facultyId, {
             departmentId: departmentId as string | undefined,
             academicYear: academicYear as string | undefined,
             semester: semester ? parseInt(semester as string, 10) : undefined,
             assignmentStatus: assignmentStatus as string | undefined,
+            status: status as string | undefined,
         });
         return res.status(200).json({ message: "Success", data: plans });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
@@ -813,6 +834,328 @@ export const upsertCurriculum = async (req: Request, res: Response) => {
         }
         const data = await academicService.upsertCurriculum(parsed.data);
         return res.status(201).json({ message: "Lưu khung chương trình thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+// =============================================================================
+// TERMS, ROOMS, EXTENDED CRUD, ATTENDANCE LOCK, RESCHEDULE, STANDING
+// =============================================================================
+
+export const getTerms = async (_req: Request, res: Response) => {
+    try {
+        const data = await extService.getTerms();
+        return res.status(200).json({ message: "Lấy danh sách học kỳ thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const getCurrentTerm = async (_req: Request, res: Response) => {
+    try {
+        const data = await extService.getCurrentTerm();
+        return res.status(200).json({ message: "Lấy học kỳ hiện tại thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const createTerm = async (req: Request, res: Response) => {
+    try {
+        const parsed = validation.createTermSchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ statusCode: 400, errorCode: "VALIDATION_ERROR", message: "Dữ liệu học kỳ không hợp lệ", errors: parsed.error.flatten() });
+        const data = await extService.createTerm(parsed.data);
+        return res.status(201).json({ message: "Tạo học kỳ thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const activateTerm = async (req: Request, res: Response) => {
+    try {
+        const parsed = validation.activateTermSchema.safeParse(req.body ?? {});
+        if (!parsed.success) return res.status(400).json({ statusCode: 400, errorCode: "VALIDATION_ERROR", message: "Dữ liệu kích hoạt học kỳ không hợp lệ", errors: parsed.error.flatten() });
+        const data = await extService.activateTerm(req.params.id as string, parsed.data.phase);
+        return res.status(200).json({ message: "Kích hoạt học kỳ hiện tại thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const getRooms = async (req: Request, res: Response) => {
+    try {
+        const { roomType, minCapacity, isActive } = req.query;
+        const data = await extService.getRooms({
+            roomType: roomType as string | undefined,
+            minCapacity: minCapacity ? parseInt(minCapacity as string, 10) : undefined,
+            isActive: isActive !== undefined ? isActive === "true" : undefined,
+        });
+        return res.status(200).json({ message: "Lấy danh sách phòng học thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const createRoom = async (req: Request, res: Response) => {
+    try {
+        const parsed = validation.createRoomSchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ statusCode: 400, errorCode: "VALIDATION_ERROR", message: "Dữ liệu phòng học không hợp lệ", errors: parsed.error.flatten() });
+        const data = await extService.createRoom(parsed.data);
+        return res.status(201).json({ message: "Tạo phòng học thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const updateRoom = async (req: Request, res: Response) => {
+    try {
+        const parsed = validation.updateRoomSchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ statusCode: 400, errorCode: "VALIDATION_ERROR", message: "Dữ liệu cập nhật phòng không hợp lệ", errors: parsed.error.flatten() });
+        const data = await extService.updateRoom(req.params.id as string, parsed.data);
+        return res.status(200).json({ message: "Cập nhật phòng học thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const deleteRoom = async (req: Request, res: Response) => {
+    try {
+        await extService.deleteRoom(req.params.id as string);
+        return res.status(200).json({ message: "Xóa phòng học thành công" });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const updateFaculty = async (req: Request, res: Response) => {
+    try {
+        const parsed = validation.updateFacultySchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ statusCode: 400, errorCode: "VALIDATION_ERROR", message: "Dữ liệu Khoa không hợp lệ", errors: parsed.error.flatten() });
+        const data = await extService.updateFaculty(req.params.id as string, parsed.data);
+        return res.status(200).json({ message: "Cập nhật Khoa thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const deleteFaculty = async (req: Request, res: Response) => {
+    try {
+        await extService.deleteFaculty(req.params.id as string);
+        return res.status(200).json({ message: "Xóa Khoa thành công" });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const updateMajor = async (req: Request, res: Response) => {
+    try {
+        const parsed = validation.updateMajorSchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ statusCode: 400, errorCode: "VALIDATION_ERROR", message: "Dữ liệu Ngành không hợp lệ", errors: parsed.error.flatten() });
+        const data = await extService.updateMajor(req.params.id as string, parsed.data);
+        return res.status(200).json({ message: "Cập nhật Ngành thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const deleteMajor = async (req: Request, res: Response) => {
+    try {
+        await extService.deleteMajor(req.params.id as string);
+        return res.status(200).json({ message: "Xóa Ngành thành công" });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const updateHomeroomClass = async (req: Request, res: Response) => {
+    try {
+        const parsed = validation.updateHomeroomSchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ statusCode: 400, errorCode: "VALIDATION_ERROR", message: "Dữ liệu lớp hành chính không hợp lệ", errors: parsed.error.flatten() });
+        const data = await extService.updateHomeroomClass(req.params.id as string, parsed.data);
+        return res.status(200).json({ message: "Cập nhật lớp hành chính thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const deleteHomeroomClass = async (req: Request, res: Response) => {
+    try {
+        await extService.deleteHomeroomClass(req.params.id as string);
+        return res.status(200).json({ message: "Xóa lớp hành chính thành công" });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const deleteCourse = async (req: Request, res: Response) => {
+    try {
+        await extService.deleteCourse(req.params.id as string);
+        return res.status(200).json({ message: "Xóa môn học thành công" });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const cloneCurriculum = async (req: Request, res: Response) => {
+    try {
+        const parsed = validation.cloneCurriculumSchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ statusCode: 400, errorCode: "VALIDATION_ERROR", message: "Dữ liệu nhân bản CTĐT không hợp lệ", errors: parsed.error.flatten() });
+        const data = await extService.cloneCurriculum(req.params.id as string, parsed.data);
+        return res.status(201).json({ message: "Nhân bản CTĐT thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const deleteCurriculum = async (req: Request, res: Response) => {
+    try {
+        await extService.deleteCurriculum(req.params.id as string);
+        return res.status(200).json({ message: "Xóa CTĐT thành công" });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const updateClass = async (req: Request, res: Response) => {
+    try {
+        const parsed = validation.updateClassSchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ statusCode: 400, errorCode: "VALIDATION_ERROR", message: "Dữ liệu cập nhật lớp không hợp lệ", errors: parsed.error.flatten() });
+        const data = await extService.updateClass(req.params.id as string, parsed.data);
+        return res.status(200).json({ message: "Cập nhật lớp học phần thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const deleteClass = async (req: Request, res: Response) => {
+    try {
+        await extService.deleteClass(req.params.id as string);
+        return res.status(200).json({ message: "Xóa lớp học phần thành công" });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const cancelLowEnrollmentClasses = async (req: Request, res: Response) => {
+    try {
+        const parsed = validation.cancelLowEnrollmentSchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ statusCode: 400, errorCode: "VALIDATION_ERROR", message: "Dữ liệu hủy lớp thiếu sĩ số không hợp lệ", errors: parsed.error.flatten() });
+        const data = await extService.cancelLowEnrollmentClasses(parsed.data);
+        return res.status(200).json({ message: "Xử lý hủy lớp thiếu sĩ số thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const updatePracticeGroup = async (req: Request, res: Response) => {
+    try {
+        const parsed = validation.updatePracticeGroupSchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ statusCode: 400, errorCode: "VALIDATION_ERROR", message: "Dữ liệu cập nhật nhóm thực hành không hợp lệ", errors: parsed.error.flatten() });
+        const data = await extService.updatePracticeGroup(req.params.classId as string, req.params.groupId as string, parsed.data);
+        return res.status(200).json({ message: "Cập nhật nhóm thực hành thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const withdrawDepartmentSubmission = async (req: Request, res: Response) => {
+    try {
+        const departmentId = (req as any).user?.teacher?.departmentId;
+        if (!departmentId) return res.status(400).json({ statusCode: 400, errorCode: "NO_DEPARTMENT", message: "Tài khoản Trưởng bộ môn chưa được gắn Bộ môn" });
+        const classIds = Array.isArray(req.body?.classIds) ? req.body.classIds : [];
+        const data = await academicService.withdrawDepartmentSubmission(departmentId, classIds);
+        return res.status(200).json({ message: data.message, data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const revokeFacultyTeachingPlans = async (req: Request, res: Response) => {
+    try {
+        const user = (req as any).user;
+        const facultyId = user?.teacher?.facultyId ?? (user?.role === "ADMIN" ? null : undefined);
+        if (facultyId === undefined) return res.status(400).json({ statusCode: 400, errorCode: "NO_FACULTY", message: "Tài khoản chưa được gắn Khoa" });
+
+        const parsed = validation.facultyRejectPlansSchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ statusCode: 400, errorCode: "VALIDATION_ERROR", message: "Dữ liệu thu hồi không hợp lệ", errors: parsed.error.flatten() });
+        const data = await academicService.revokeFacultyTeachingPlans(facultyId, parsed.data.classIds, parsed.data.reason);
+        return res.status(200).json({ message: data.message, data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const lockAttendanceSession = async (req: Request, res: Response) => {
+    try {
+        const data = await extService.lockAttendanceSession(req.params.scheduleId as string, (req as any).user);
+        return res.status(200).json({ message: "Đã khóa buổi điểm danh", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const unlockAttendanceSession = async (req: Request, res: Response) => {
+    try {
+        const data = await extService.unlockAttendanceSession(req.params.scheduleId as string);
+        return res.status(200).json({ message: "Đã mở khóa buổi điểm danh", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const getRescheduleRequests = async (req: Request, res: Response) => {
+    try {
+        const data = await extService.getRescheduleRequests((req as any).user, {
+            status: req.query.status as string | undefined,
+        });
+        return res.status(200).json({ message: "Lấy danh sách yêu cầu dời lịch thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const reviewRescheduleRequest = async (req: Request, res: Response) => {
+    try {
+        const parsed = validation.reviewRescheduleSchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ statusCode: 400, errorCode: "VALIDATION_ERROR", message: "Dữ liệu duyệt dời lịch không hợp lệ", errors: parsed.error.flatten() });
+        const data = await extService.reviewRescheduleRequest(req.params.id as string, (req as any).user.userId, parsed.data);
+        return res.status(200).json({ message: "Xử lý yêu cầu dời lịch thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const evaluateAcademicStanding = async (req: Request, res: Response) => {
+    try {
+        const parsed = validation.evaluateStandingSchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ statusCode: 400, errorCode: "VALIDATION_ERROR", message: "Dữ liệu xét học vụ không hợp lệ", errors: parsed.error.flatten() });
+        const data = await extService.evaluateAcademicStanding(parsed.data, (req as any).user.userId);
+        return res.status(200).json({ message: "Xét cảnh báo học vụ thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const getAcademicStanding = async (req: Request, res: Response) => {
+    try {
+        const data = await extService.getAcademicStanding((req as any).user, {
+            academicYear: req.query.academicYear as string | undefined,
+            semester: req.query.semester ? parseInt(req.query.semester as string, 10) : undefined,
+            studentId: req.query.studentId as string | undefined,
+        });
+        return res.status(200).json({ message: "Lấy kết quả xét học vụ thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const getMyGraduationAudit = async (req: Request, res: Response) => {
+    try {
+        const studentId = (req as any).user?.studentId;
+        if (!studentId) return res.status(403).json({ statusCode: 403, errorCode: "FORBIDDEN", message: "Chỉ sinh viên mới có thể kiểm tra điều kiện tốt nghiệp" });
+        const data = await extService.getMyGraduationAudit(studentId);
+        return res.status(200).json({ message: "Kiểm tra điều kiện xét tốt nghiệp thành công", data });
     } catch (error) {
         return handleControllerError(res, error);
     }

@@ -162,8 +162,11 @@ export const addScheduleSchema = z.object({
     date: z.string(), // ISO date string
     shift: z.string().min(1),
     room: z.string().min(1),
+    type: z.enum(["OFFLINE", "ONLINE", "EXAM"]).optional(),
+    status: z.enum(["ACTIVE", "SUSPENDED", "RESCHEDULED", "MAKEUP"]).optional(),
     sessionType: z.enum(["THEORY", "PRACTICE"]).optional(),
     practiceGroupId: z.string().uuid().nullable().optional(),
+    autoCreateTeamsMeeting: z.boolean().optional(),
 });
 
 export const markAttendanceSchema = z.object({
@@ -198,6 +201,8 @@ export const addBulkScheduleSchema = z.object({
     daysOfWeek: z.array(z.number().int().min(0).max(6)).min(1),
     shift: z.string().min(1),
     room: z.string().min(1),
+    type: z.enum(["OFFLINE", "ONLINE", "EXAM"]).optional(),
+    status: z.enum(["ACTIVE", "SUSPENDED", "RESCHEDULED", "MAKEUP"]).optional(),
     sessionType: z.enum(["THEORY", "PRACTICE"]).optional(),
     practiceGroupId: z.string().uuid().nullable().optional(),
 });
@@ -206,9 +211,100 @@ export const upsertCurriculumSchema = z.object({
     majorId: z.string().uuid(),
     cohort: z.string().min(1),
     name: z.string().min(2),
+    allowOverwrite: z.boolean().optional(),
     courses: z.array(z.object({
         courseId: z.string().uuid(),
         semester: z.number().int().min(1).max(12),
         isRequired: z.boolean().default(true),
+        electiveGroupName: z.string().optional(),
     })).min(1),
+    electiveGroups: z.array(z.object({
+        name: z.string().min(1),
+        minCredits: z.number().int().min(1),
+        courseIds: z.array(z.string().uuid()),
+    })).optional(),
+});
+
+export const createTermSchema = z.object({
+    academicYear: z.string().min(4),
+    semester: z.number().int().min(1).max(3),
+    name: z.string().optional(),
+    startDate: z.string().min(4),
+    endDate: z.string().min(4),
+    phase: z.enum(["PLANNING", "REGISTRATION", "ADD_DROP", "IN_PROGRESS", "EXAM", "GRADING", "CLOSED"]).optional(),
+    isCurrent: z.boolean().optional(),
+});
+
+export const activateTermSchema = z.object({
+    phase: z.enum(["PLANNING", "REGISTRATION", "ADD_DROP", "IN_PROGRESS", "EXAM", "GRADING", "CLOSED"]).optional(),
+});
+
+export const createRoomSchema = z.object({
+    code: z.string().min(2),
+    name: z.string().min(2),
+    building: z.string().optional(),
+    capacity: z.number().int().min(1).default(60),
+    roomType: z.enum(["LECTURE", "LAB", "COMPUTER", "AUDITORIUM", "ONLINE"]).default("LECTURE"),
+    isActive: z.boolean().default(true),
+});
+
+export const updateRoomSchema = createRoomSchema.partial();
+
+export const updateFacultySchema = z.object({
+    code: z.string().min(2).optional(),
+    name: z.string().min(2).optional(),
+    description: z.string().nullable().optional(),
+});
+
+export const updateMajorSchema = z.object({
+    code: z.string().min(2).optional(),
+    name: z.string().min(2).optional(),
+    facultyId: z.string().uuid().optional(),
+});
+
+export const updateHomeroomSchema = z.object({
+    code: z.string().min(2).optional(),
+    name: z.string().min(2).optional(),
+    cohort: z.string().min(1).optional(),
+    majorId: z.string().uuid().optional(),
+    advisorId: z.string().uuid().nullable().optional(),
+});
+
+export const cloneCurriculumSchema = z.object({
+    targetMajorId: z.string().uuid().optional(),
+    targetCohort: z.string().min(1),
+    name: z.string().min(2),
+});
+
+export const updateClassSchema = z.object({
+    code: z.string().min(2).optional(),
+    teacherId: z.string().uuid().nullable().optional(),
+    departmentId: z.string().uuid().nullable().optional(),
+    minCapacity: z.number().int().min(1).optional(),
+    maxCapacity: z.number().int().min(1).optional(),
+    status: z.enum(["PENDING", "OPEN", "CONFIRMED", "CLOSED", "CANCELLED", "COMPLETED"]).optional(),
+    forceOverride: z.boolean().optional(),
+});
+
+export const cancelLowEnrollmentSchema = z.object({
+    academicYear: z.string().min(4),
+    semester: z.number().int().min(1).max(3),
+    dryRun: z.boolean().optional(),
+});
+
+export const updatePracticeGroupSchema = z.object({
+    teacherId: z.string().uuid().nullable().optional(),
+    maxCapacity: z.number().int().min(1).optional(),
+    name: z.string().min(2).optional(),
+});
+
+export const reviewRescheduleSchema = z.object({
+    status: z.enum(["APPROVED", "REJECTED"]),
+    newRoom: z.string().optional(),
+    reviewNote: z.string().optional(),
+});
+
+export const evaluateStandingSchema = z.object({
+    academicYear: z.string().min(4),
+    semester: z.number().int().min(1).max(3),
 });

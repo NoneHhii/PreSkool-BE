@@ -82,6 +82,9 @@ const formatInvoice = (inv: any) => {
         semester: inv.semester,
         totalCredits: inv.totalCredits,
         pricePerCredit: inv.pricePerCredit,
+        discountAmount: inv.discountAmount ?? 0,
+        discountReason: inv.discountReason ?? null,
+        creditBalance: inv.creditBalance ?? 0,
         totalAmount: inv.totalAmount,
         paidAmount: inv.paidAmount,
         remainingAmount,
@@ -202,7 +205,10 @@ export const generateInvoice = async (data: {
 }) => {
     const { studentId, academicYear, semester, dueDate, extraFees = [] } = data;
 
-    const student = await prisma.student.findUnique({ where: { id: studentId } });
+    const student = await prisma.student.findUnique({
+        where: { id: studentId },
+        include: { user: { include: { profile: true } } },
+    });
     if (!student) throw new AppError(404, "STUDENT_NOT_FOUND", "Không tìm thấy sinh viên.");
 
     const config = await resolveTuitionConfig(
@@ -263,7 +269,21 @@ export const generateInvoice = async (data: {
 
     const tuitionAmount = totalCredits * config.pricePerCredit;
     const extraFeesTotal = extraFees.reduce((sum, f) => sum + f.amount, 0);
-    const totalAmount = tuitionAmount + extraFeesTotal;
+
+    let discountAmount = 0;
+    let discountReason: string | null = null;
+    const policyCode = student.user?.profile?.policyObject;
+    if (policyCode) {
+        const exemption = await prisma.tuitionPolicyExemption.findFirst({
+            where: { policyCode, isActive: true },
+        });
+        if (exemption && exemption.discountPercent > 0) {
+            discountAmount = Math.round(tuitionAmount * (exemption.discountPercent / 100));
+            discountReason = `${exemption.name} (-${exemption.discountPercent}%)`;
+        }
+    }
+
+    const totalAmount = Math.max(0, tuitionAmount - discountAmount) + extraFeesTotal;
 
     const result = await prisma.$transaction(async (tx) => {
         const existing = await tx.invoice.findFirst({
@@ -285,6 +305,8 @@ export const generateInvoice = async (data: {
                 data: {
                     totalCredits,
                     pricePerCredit: config.pricePerCredit,
+                    discountAmount,
+                    discountReason,
                     totalAmount,
                     dueDate: new Date(dueDate),
                 },
@@ -310,6 +332,8 @@ export const generateInvoice = async (data: {
                 semester,
                 totalCredits,
                 pricePerCredit: config.pricePerCredit,
+                discountAmount,
+                discountReason,
                 dueDate: new Date(dueDate),
                 totalAmount,
                 status: "UNPAID",
@@ -449,30 +473,47 @@ export const getInvoicesByStudent = async (studentId: string) => {
     return getInvoices({ role: "STUDENT", studentId });
 };
 
+export const generateUniqueReceiptNumber = async (tx: any): Promise<string> => {
+    for (let i = 0; i < 5; i++) {
+        const candidate = `RCP-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+        const existing = await tx.paymentTransaction.findFirst({
+            where: { receiptNumber: candidate },
+            select: { id: true },
+        });
+        if (!existing) return candidate;
+    }
+    return `RCP-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+};
+
 export const processPayment = async (
     data: { invoiceId: string; amount: number; paymentMethod: any; transactionRef?: string },
     user: { role: string; userId: string; studentId?: string }
 ) => {
+    if (user.role !== "ADMIN") {
+        throw new AppError(
+            403,
+            "STUDENT_PAYMENT_FORBIDDEN",
+            "Sinh viên không có quyền trực tiếp gạch nợ hóa đơn. Vui lòng dùng cổng thanh toán chờ đối soát."
+        );
+    }
+
     return prisma.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT id FROM "Invoice" WHERE id = ${data.invoiceId} FOR UPDATE`;
 
         const invoice = await tx.invoice.findUnique({ where: { id: data.invoiceId } });
         if (!invoice) throw new AppError(404, "INVOICE_NOT_FOUND", "Không tìm thấy hóa đơn.");
 
-        if (user.role === "STUDENT" && invoice.studentId !== user.studentId) {
-            throw new AppError(403, "FORBIDDEN", "Bạn không có quyền thanh toán hóa đơn của sinh viên khác.");
-        }
-
         if (invoice.status === "PAID") {
             throw new AppError(400, "INVOICE_ALREADY_PAID", "Hóa đơn này đã được thanh toán đủ.");
         }
 
-        const remainingAmount = invoice.totalAmount - invoice.paidAmount;
-        if (data.amount > remainingAmount) {
+        const remainingAmount = Math.max(0, invoice.totalAmount - invoice.paidAmount);
+        if (data.amount <= 0 || data.amount > remainingAmount) {
             throw new AppError(
                 400,
-                "PAYMENT_EXCEEDS_REMAINING",
-                `Số tiền thanh toán (${data.amount}) vượt quá số nợ còn lại (${remainingAmount}).`
+                "PAYMENT_AMOUNT_EXCEEDS_REMAINING",
+                `Số tiền thanh toán (${data.amount}) không hợp lệ hoặc vượt quá công nợ còn lại (${remainingAmount}).`,
+                { remainingAmount, requestedAmount: data.amount }
             );
         }
 
@@ -489,14 +530,18 @@ export const processPayment = async (
             }
         }
 
-        const collectedById = user.role === "ADMIN" ? user.userId : undefined;
+        const receiptNumber = await generateUniqueReceiptNumber(tx);
         const payment = await tx.paymentTransaction.create({
             data: {
                 invoiceId: invoice.id,
                 amount: data.amount,
                 paymentMethod: data.paymentMethod,
+                status: "CONFIRMED",
                 transactionRef: data.transactionRef,
-                collectedById,
+                receiptNumber,
+                collectedById: user.userId,
+                confirmedById: user.userId,
+                confirmedAt: new Date(),
             },
         });
 
@@ -518,4 +563,441 @@ export const processPayment = async (
             invoice: formatInvoice(updatedInvoice),
         };
     });
+};
+
+export const createStudentPaymentIntent = async (
+    data: {
+        invoiceId: string;
+        amount: number;
+        paymentMethod: "BANK_TRANSFER" | "VNPAY" | "MOMO" | "CASH";
+        transactionRef?: string;
+        proofUrl?: string;
+    },
+    user: { role: string; userId: string; studentId?: string }
+) => {
+    if (user.role !== "STUDENT" || !user.studentId) {
+        throw new AppError(403, "FORBIDDEN", "Chỉ sinh viên mới được phép gửi yêu cầu thanh toán.");
+    }
+
+    if (data.paymentMethod === "CASH") {
+        throw new AppError(
+            403,
+            "STUDENT_PAYMENT_FORBIDDEN",
+            "Sinh viên không được phép tự tạo giao dịch thanh toán tiền mặt (CASH)."
+        );
+    }
+
+    return prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "Invoice" WHERE id = ${data.invoiceId} FOR UPDATE`;
+
+        const invoice = await tx.invoice.findUnique({ where: { id: data.invoiceId } });
+        if (!invoice) throw new AppError(404, "INVOICE_NOT_FOUND", "Không tìm thấy hóa đơn.");
+
+        if (invoice.studentId !== user.studentId) {
+            throw new AppError(403, "FORBIDDEN", "Bạn không có quyền gửi thanh toán cho hóa đơn của sinh viên khác.");
+        }
+
+        if (invoice.status === "PAID") {
+            throw new AppError(400, "INVOICE_ALREADY_PAID", "Hóa đơn này đã được thanh toán đủ.");
+        }
+
+        const remainingAmount = Math.max(0, invoice.totalAmount - invoice.paidAmount);
+        if (data.amount <= 0 || data.amount > remainingAmount) {
+            throw new AppError(
+                400,
+                "PAYMENT_AMOUNT_EXCEEDS_REMAINING",
+                `Số tiền thanh toán (${data.amount}) không hợp lệ hoặc vượt quá công nợ còn lại (${remainingAmount}).`,
+                { remainingAmount, requestedAmount: data.amount }
+            );
+        }
+
+        if (data.transactionRef) {
+            const dupRef = await tx.paymentTransaction.findFirst({
+                where: { transactionRef: data.transactionRef },
+            });
+            if (dupRef) {
+                throw new AppError(
+                    409,
+                    "DUPLICATE_TRANSACTION_REF",
+                    `Mã giao dịch "${data.transactionRef}" đã được ghi nhận trước đó.`
+                );
+            }
+        }
+
+        const payment = await tx.paymentTransaction.create({
+            data: {
+                invoiceId: invoice.id,
+                amount: data.amount,
+                paymentMethod: data.paymentMethod,
+                status: "PENDING",
+                transactionRef: data.transactionRef,
+                proofUrl: data.proofUrl,
+                submittedById: user.userId,
+            },
+        });
+
+        return {
+            paymentId: payment.id,
+            invoiceId: invoice.id,
+            amount: payment.amount,
+            paymentMethod: payment.paymentMethod,
+            status: payment.status,
+            qrContent: `PRESKOOL ${invoice.id.slice(0, 8).toUpperCase()} ${payment.amount}`,
+        };
+    });
+};
+
+// =============================================================================
+// FINANCE ERP P2: POLICY EXEMPTIONS, SYNC CREDITS, RECONCILIATION & RECEIPT
+// =============================================================================
+export const listPolicyExemptions = async (onlyActive = false) => {
+    return prisma.tuitionPolicyExemption.findMany({
+        where: onlyActive ? { isActive: true } : {},
+        orderBy: { policyCode: "asc" },
+    });
+};
+
+export const createPolicyExemption = async (data: {
+    policyCode: string;
+    name: string;
+    discountPercent: number;
+    description?: string;
+    isActive?: boolean;
+}) => {
+    const existing = await prisma.tuitionPolicyExemption.findUnique({ where: { policyCode: data.policyCode } });
+    if (existing) {
+        throw new AppError(409, "POLICY_CODE_EXISTS", `Mã miễn giảm ${data.policyCode} đã tồn tại.`);
+    }
+    return prisma.tuitionPolicyExemption.create({
+        data: {
+            policyCode: data.policyCode,
+            name: data.name,
+            discountPercent: data.discountPercent,
+            description: data.description ?? null,
+            isActive: data.isActive ?? true,
+        },
+    });
+};
+
+export const updatePolicyExemption = async (id: string, data: any) => {
+    const existing = await prisma.tuitionPolicyExemption.findUnique({ where: { id } });
+    if (!existing) throw new AppError(404, "POLICY_NOT_FOUND", "Không tìm thấy chính sách miễn giảm.");
+
+    return prisma.tuitionPolicyExemption.update({
+        where: { id },
+        data: {
+            ...(data.policyCode !== undefined ? { policyCode: data.policyCode } : {}),
+            ...(data.name !== undefined ? { name: data.name } : {}),
+            ...(data.discountPercent !== undefined ? { discountPercent: data.discountPercent } : {}),
+            ...(data.description !== undefined ? { description: data.description } : {}),
+            ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
+        },
+    });
+};
+
+export const deletePolicyExemption = async (id: string) => {
+    const existing = await prisma.tuitionPolicyExemption.findUnique({ where: { id } });
+    if (!existing) throw new AppError(404, "POLICY_NOT_FOUND", "Không tìm thấy chính sách miễn giảm.");
+    await prisma.tuitionPolicyExemption.delete({ where: { id } });
+    return { deletedId: id };
+};
+
+export const syncInvoiceCredits = async (invoiceId: string) => {
+    const invoice = await prisma.invoice.findUnique({
+        where: { id: invoiceId },
+        include: {
+            student: { include: { user: { include: { profile: true } } } },
+            items: true,
+        },
+    });
+    if (!invoice) throw new AppError(404, "INVOICE_NOT_FOUND", "Không tìm thấy hóa đơn.");
+
+    const config = await resolveTuitionConfig(
+        invoice.academicYear,
+        invoice.semester,
+        invoice.student.cohort,
+        invoice.student.majorId
+    );
+    const pricePerCredit = config?.pricePerCredit ?? invoice.pricePerCredit;
+
+    const enrolledClasses = await prisma.classStudent.findMany({
+        where: {
+            studentId: invoice.studentId,
+            registrationStatus: "ENROLLED",
+            class: { academicYear: invoice.academicYear, semester: invoice.semester },
+        },
+        include: { class: { include: { course: true } } },
+    });
+
+    const totalCredits = enrolledClasses.reduce((sum, cs) => sum + cs.class.course.credits, 0);
+    const tuitionAmount = totalCredits * pricePerCredit;
+    const extraFeesTotal = invoice.items
+        .filter((i) => i.type !== "TUITION")
+        .reduce((sum, i) => sum + i.amount, 0);
+
+    let discountAmount = 0;
+    let discountReason: string | null = null;
+    const policyCode = invoice.student.user?.profile?.policyObject;
+    if (policyCode) {
+        const exemption = await prisma.tuitionPolicyExemption.findFirst({
+            where: { policyCode, isActive: true },
+        });
+        if (exemption && exemption.discountPercent > 0) {
+            discountAmount = Math.round(tuitionAmount * (exemption.discountPercent / 100));
+            discountReason = `${exemption.name} (-${exemption.discountPercent}%)`;
+        }
+    }
+
+    const totalAmount = Math.max(0, tuitionAmount - discountAmount) + extraFeesTotal;
+    const creditBalance = Math.max(0, invoice.paidAmount - totalAmount);
+    const newStatus: "UNPAID" | "PARTIAL" | "PAID" =
+        invoice.paidAmount >= totalAmount ? "PAID" : invoice.paidAmount > 0 ? "PARTIAL" : "UNPAID";
+
+    return prisma.$transaction(async (tx) => {
+        await tx.invoiceItem.deleteMany({
+            where: { invoiceId: invoice.id, type: "TUITION" },
+        });
+
+        if (enrolledClasses.length > 0) {
+            await tx.invoiceItem.createMany({
+                data: enrolledClasses.map((cs) => ({
+                    invoiceId: invoice.id,
+                    description: `${cs.class.course.name} (${cs.class.code})`,
+                    amount: cs.class.course.credits * pricePerCredit,
+                    type: "TUITION" as const,
+                    classCode: cs.class.code,
+                    courseName: cs.class.course.name,
+                    credits: cs.class.course.credits,
+                    unitPrice: pricePerCredit,
+                })),
+            });
+        }
+
+        const updated = await tx.invoice.update({
+            where: { id: invoice.id },
+            data: {
+                totalCredits,
+                pricePerCredit,
+                discountAmount,
+                discountReason,
+                totalAmount,
+                creditBalance,
+                status: newStatus,
+            },
+            include: { items: true, payments: true },
+        });
+
+        return formatInvoice(updated);
+    });
+};
+
+export const listPayments = async (
+    query: { status?: string; studentId?: string; invoiceId?: string },
+    user: { role: string; studentId?: string }
+) => {
+    const where: any = {};
+    if (query.status) where.status = query.status;
+    if (query.invoiceId) where.invoiceId = query.invoiceId;
+
+    if (user.role === "STUDENT") {
+        if (!user.studentId) throw new AppError(403, "FORBIDDEN", "Không tìm thấy hồ sơ sinh viên.");
+        where.invoice = { studentId: user.studentId };
+    } else if (query.studentId) {
+        where.invoice = { studentId: query.studentId };
+    }
+
+    return prisma.paymentTransaction.findMany({
+        where,
+        include: {
+            invoice: {
+                include: {
+                    student: {
+                        include: {
+                            user: { include: { profile: true } },
+                            major: true,
+                        },
+                    },
+                },
+            },
+        },
+        orderBy: { paidAt: "desc" },
+    });
+};
+
+export const confirmPayment = async (paymentId: string, adminUserId: string) => {
+    return prisma.$transaction(async (tx) => {
+        const payment = await tx.paymentTransaction.findUnique({
+            where: { id: paymentId },
+            include: {
+                invoice: {
+                    include: { student: { select: { id: true, userId: true } } },
+                },
+            },
+        });
+        if (!payment) throw new AppError(404, "PAYMENT_NOT_FOUND", "Không tìm thấy giao dịch thanh toán.");
+        if (payment.status !== "PENDING") {
+            throw new AppError(
+                409,
+                "PAYMENT_ALREADY_PROCESSED",
+                `Giao dịch này đã ở trạng thái ${payment.status}, không thể xác nhận lại.`
+            );
+        }
+
+        await tx.$queryRaw`SELECT id FROM "Invoice" WHERE id = ${payment.invoiceId} FOR UPDATE`;
+        const invoice = await tx.invoice.findUnique({ where: { id: payment.invoiceId } });
+        if (!invoice) throw new AppError(404, "INVOICE_NOT_FOUND", "Không tìm thấy hóa đơn.");
+
+        const remainingAmount = Math.max(0, invoice.totalAmount - invoice.paidAmount);
+        if (payment.amount > remainingAmount) {
+            throw new AppError(
+                400,
+                "PAYMENT_AMOUNT_EXCEEDS_REMAINING",
+                `Số tiền giao dịch (${payment.amount}) vượt quá công nợ còn lại (${remainingAmount}).`,
+                { remainingAmount, requestedAmount: payment.amount }
+            );
+        }
+
+        const receiptNumber = await generateUniqueReceiptNumber(tx);
+        const confirmedPayment = await tx.paymentTransaction.update({
+            where: { id: payment.id },
+            data: {
+                status: "CONFIRMED",
+                receiptNumber,
+                confirmedById: adminUserId,
+                confirmedAt: new Date(),
+                collectedById: adminUserId,
+            },
+        });
+
+        const newPaidAmount = invoice.paidAmount + payment.amount;
+        const newStatus: "UNPAID" | "PARTIAL" | "PAID" =
+            newPaidAmount >= invoice.totalAmount ? "PAID" : "PARTIAL";
+
+        const updatedInvoice = await tx.invoice.update({
+            where: { id: invoice.id },
+            data: {
+                paidAmount: newPaidAmount,
+                status: newStatus,
+            },
+            include: { items: true, payments: true },
+        });
+
+        if (payment.invoice.student?.userId) {
+            await tx.unifiedNotification.create({
+                data: {
+                    userId: payment.invoice.student.userId,
+                    source: "FINANCE",
+                    title: "Xác nhận thanh toán học phí",
+                    content: `Biên lai ${receiptNumber}: Đã ghi nhận thanh toán ${payment.amount.toLocaleString("vi-VN")} VNĐ.`,
+                    linkTab: "finance",
+                    refId: payment.id,
+                },
+            });
+        }
+
+        return {
+            payment: confirmedPayment,
+            invoice: formatInvoice(updatedInvoice),
+        };
+    });
+};
+
+export const rejectPayment = async (paymentId: string, reason: string | undefined, adminUserId: string) => {
+    return prisma.$transaction(async (tx) => {
+        const payment = await tx.paymentTransaction.findUnique({
+            where: { id: paymentId },
+            include: { invoice: { include: { student: { select: { userId: true } } } } },
+        });
+        if (!payment) throw new AppError(404, "PAYMENT_NOT_FOUND", "Không tìm thấy giao dịch thanh toán.");
+        if (payment.status !== "PENDING") {
+            throw new AppError(
+                409,
+                "PAYMENT_ALREADY_PROCESSED",
+                `Giao dịch này đã ở trạng thái ${payment.status}, không thể từ chối.`
+            );
+        }
+
+        const rejected = await tx.paymentTransaction.update({
+            where: { id: payment.id },
+            data: {
+                status: "REJECTED",
+                rejectReason: reason ?? "Không khớp đối soát giao dịch ngân hàng",
+                confirmedById: adminUserId,
+                confirmedAt: new Date(),
+            },
+        });
+
+        if (payment.invoice.student?.userId) {
+            await tx.unifiedNotification.create({
+                data: {
+                    userId: payment.invoice.student.userId,
+                    source: "FINANCE",
+                    title: "Giao dịch thanh toán bị từ chối",
+                    content: `Lệnh thanh toán ${payment.amount.toLocaleString("vi-VN")} VNĐ không được xác nhận: ${rejected.rejectReason}`,
+                    linkTab: "finance",
+                    refId: payment.id,
+                },
+            });
+        }
+
+        return rejected;
+    });
+};
+
+export const getPaymentReceipt = async (paymentId: string, user: { role: string; studentId?: string }) => {
+    const payment = await prisma.paymentTransaction.findUnique({
+        where: { id: paymentId },
+        include: {
+            invoice: {
+                include: {
+                    items: true,
+                    student: {
+                        include: {
+                            user: { include: { profile: true } },
+                            major: true,
+                            homeroomClass: true,
+                        },
+                    },
+                },
+            },
+        },
+    });
+    if (!payment) throw new AppError(404, "PAYMENT_NOT_FOUND", "Không tìm thấy giao dịch thanh toán.");
+
+    if (user.role === "STUDENT" && payment.invoice.studentId !== user.studentId) {
+        throw new AppError(403, "FORBIDDEN", "Bạn không có quyền xem biên lai của sinh viên khác.");
+    }
+
+    if (payment.status !== "CONFIRMED") {
+        throw new AppError(400, "PAYMENT_NOT_CONFIRMED", "Giao dịch chưa được xác nhận nên chưa có biên lai hợp lệ.");
+    }
+
+    return {
+        receiptNumber: payment.receiptNumber,
+        paymentId: payment.id,
+        amount: payment.amount,
+        paymentMethod: payment.paymentMethod,
+        transactionRef: payment.transactionRef,
+        confirmedAt: payment.confirmedAt || payment.paidAt,
+        student: {
+            id: payment.invoice.student.id,
+            studentCode: payment.invoice.student.studentCode,
+            fullName: payment.invoice.student.user.profile?.fullName || payment.invoice.student.user.email,
+            major: payment.invoice.student.major?.name || null,
+            homeroomClass: payment.invoice.student.homeroomClass?.name || null,
+        },
+        invoice: {
+            id: payment.invoice.id,
+            academicYear: payment.invoice.academicYear,
+            semester: payment.invoice.semester,
+            totalCredits: payment.invoice.totalCredits,
+            discountAmount: payment.invoice.discountAmount,
+            discountReason: payment.invoice.discountReason,
+            totalAmount: payment.invoice.totalAmount,
+            paidAmount: payment.invoice.paidAmount,
+            remainingAmount: Math.max(0, payment.invoice.totalAmount - payment.invoice.paidAmount),
+            status: payment.invoice.status,
+            items: payment.invoice.items,
+        },
+    };
 };

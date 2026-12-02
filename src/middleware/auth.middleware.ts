@@ -7,6 +7,7 @@ export interface AuthUserContext {
     id: string;
     userId: string;
     role: "ADMIN" | "TEACHER" | "STUDENT";
+    isAuditor?: boolean;
     studentId?: string;
     teacherId?: string;
     teacher?: {
@@ -52,6 +53,7 @@ export const authenticate = async (
                 id: true,
                 role: true,
                 status: true,
+                isAuditor: true,
                 student: { select: { id: true } },
                 teacher: {
                     select: {
@@ -85,6 +87,7 @@ export const authenticate = async (
             id: dbUser.id,
             userId: dbUser.id,
             role: dbUser.role,
+            isAuditor: Boolean(dbUser.isAuditor) || req.headers["x-auditor-mode"] === "true",
             studentId: dbUser.student?.id,
             teacherId: dbUser.teacher?.id,
             teacher: dbUser.teacher ?? undefined,

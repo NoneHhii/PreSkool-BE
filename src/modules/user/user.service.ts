@@ -117,7 +117,25 @@ export const getMyProfile = async (userId: string) => {
             student: {
                 include: {
                     major: { select: { id: true, code: true, name: true } },
-                    homeroomClass: { select: { id: true, code: true, name: true } },
+                    homeroomClass: {
+                        select: {
+                            id: true,
+                            code: true,
+                            name: true,
+                            advisor: {
+                                select: {
+                                    id: true,
+                                    teacherCode: true,
+                                    user: {
+                                        select: {
+                                            email: true,
+                                            profile: { select: { fullName: true, phone: true } },
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
                 },
             },
             teacher: {
@@ -142,6 +160,34 @@ export const getMyProfile = async (userId: string) => {
     }
 
     const { passwordHash, ...userWithoutPassword } = user;
+    if (userWithoutPassword.student) {
+        const s: any = userWithoutPassword.student;
+        const normalizedStatus = s.status === "STUDYING" ? "ACTIVE" : s.status;
+        const adv = s.homeroomClass?.advisor;
+        return {
+            ...userWithoutPassword,
+            student: {
+                ...s,
+                status: normalizedStatus,
+                homeroomClass: s.homeroomClass
+                    ? {
+                          id: s.homeroomClass.id,
+                          code: s.homeroomClass.code,
+                          name: s.homeroomClass.name,
+                          advisor: adv
+                              ? {
+                                    id: adv.id,
+                                    teacherCode: adv.teacherCode,
+                                    fullName: adv.user?.profile?.fullName || adv.teacherCode,
+                                    email: adv.user?.email || null,
+                                    phone: adv.user?.profile?.phone || null,
+                                }
+                              : null,
+                      }
+                    : null,
+            },
+        };
+    }
     return userWithoutPassword;
 };
 

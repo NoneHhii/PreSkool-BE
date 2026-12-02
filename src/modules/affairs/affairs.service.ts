@@ -1,61 +1,90 @@
 import prisma from "../../config/prisma.ts";
 import { AppError } from "../../utils/errors.ts";
 
+const computeTpClassification = (score: number) => {
+    if (score >= 90) return "Xuất sắc";
+    if (score >= 80) return "Tốt";
+    if (score >= 65) return "Khá";
+    if (score >= 50) return "Trung bình";
+    if (score >= 35) return "Yếu";
+    return "Kém";
+};
+
 export const gradeTrainingPoint = async (
     studentId: string,
     academicYear: string,
     semester: number,
     score: number,
-    level: "SELF" | "CLASS" | "ADVISOR" | "FINAL",
-    requester?: { role: string; studentId?: string; teacherId?: string }
+    level: "SELF" | "CLASS" | "ADVISOR" | "FINAL" | "CTSV_FINAL",
+    requester?: { userId?: string; role: string; studentId?: string; teacherId?: string },
+    note?: string
 ) => {
+    const student = await prisma.student.findUnique({
+        where: { id: studentId },
+        include: { homeroomClass: true },
+    });
+    if (!student) throw new AppError(404, "STUDENT_NOT_FOUND", "Không tìm thấy sinh viên.");
+
     if (requester?.role === "STUDENT") {
-        if (requester.studentId !== studentId) {
-            throw new AppError(403, "FORBIDDEN", "Bạn chỉ được chấm điểm rèn luyện cho chính mình.");
-        }
-        if (level !== "SELF") {
-            throw new AppError(403, "FORBIDDEN", "Sinh viên chỉ được phép gửi điểm tự chấm (SELF).");
+        if (level === "SELF") {
+            if (requester.studentId !== studentId) {
+                throw new AppError(403, "FORBIDDEN", "Bạn chỉ được tự chấm điểm rèn luyện cho chính mình.");
+            }
+        } else if (level === "CLASS") {
+            const me = requester.studentId
+                ? await prisma.student.findUnique({ where: { id: requester.studentId }, select: { homeroomClassId: true } })
+                : null;
+            if (!me || !student.homeroomClassId || me.homeroomClassId !== student.homeroomClassId) {
+                throw new AppError(403, "FORBIDDEN", "Bạn chỉ có thể chấm cấp lớp cho sinh viên cùng lớp sinh hoạt.");
+            }
+        } else {
+            throw new AppError(403, "FORBIDDEN", "Sinh viên không có quyền chấm điểm rèn luyện ở cấp độ này.");
         }
     }
 
-    const student = await prisma.student.findUnique({ where: { id: studentId } });
-    if (!student) throw new AppError(404, "STUDENT_NOT_FOUND", "Không tìm thấy sinh viên.");
+    if (level === "ADVISOR" && requester?.role !== "ADMIN") {
+        if (student.homeroomClass?.advisorId !== requester?.teacherId) {
+            throw new AppError(
+                403,
+                "ADVISOR_NOT_HOMEROOM_OWNER",
+                "Bạn không phải cố vấn học tập của lớp sinh hoạt sinh viên này."
+            );
+        }
+    }
 
-    let updateData: any = {};
-    let status = "";
+    if ((level === "FINAL" || level === "CTSV_FINAL") && requester?.role !== "ADMIN") {
+        throw new AppError(403, "FORBIDDEN", "Chỉ CTSV / Quản trị viên mới có quyền chốt điểm rèn luyện cuối kỳ.");
+    }
+
+    const updateData: any = {};
 
     switch (level) {
         case "SELF":
             updateData.selfScore = score;
-            status = "CLASS_GRADING";
+            updateData.status = "CLASS_GRADING";
             break;
         case "CLASS":
             updateData.classScore = score;
-            status = "ADVISOR_GRADING";
+            updateData.status = "ADVISOR_GRADING";
             break;
         case "ADVISOR":
             updateData.advisorScore = score;
-            status = "APPROVED";
-            updateData.finalScore = score;
+            updateData.classification = computeTpClassification(score);
+            updateData.status = "ADVISOR_APPROVED";
             break;
         case "FINAL":
+        case "CTSV_FINAL":
+            updateData.ctsvScore = score;
+            updateData.ctsvNote = note ?? null;
+            updateData.ctsvFinalizedById = requester?.userId ?? null;
+            updateData.ctsvFinalizedAt = new Date();
             updateData.finalScore = score;
-            status = "APPROVED";
+            updateData.classification = computeTpClassification(score);
+            updateData.status = "APPROVED";
             break;
     }
 
-    if (updateData.finalScore !== undefined) {
-        if (updateData.finalScore >= 90) updateData.classification = "Xuất sắc";
-        else if (updateData.finalScore >= 80) updateData.classification = "Tốt";
-        else if (updateData.finalScore >= 65) updateData.classification = "Khá";
-        else if (updateData.finalScore >= 50) updateData.classification = "Trung bình";
-        else if (updateData.finalScore >= 35) updateData.classification = "Yếu";
-        else updateData.classification = "Kém";
-    }
-
-    updateData.status = status;
-
-    return prisma.trainingPoint.upsert({
+    const point = await prisma.trainingPoint.upsert({
         where: { studentId_academicYear_semester: { studentId, academicYear, semester } },
         update: updateData,
         create: {
@@ -65,6 +94,21 @@ export const gradeTrainingPoint = async (
             ...updateData,
         },
     });
+
+    if (level === "FINAL" || level === "CTSV_FINAL") {
+        await prisma.unifiedNotification.create({
+            data: {
+                userId: student.userId,
+                source: "AFFAIRS",
+                title: `Đã chốt điểm rèn luyện HK${semester} (${academicYear})`,
+                content: `Điểm rèn luyện chính thức: ${score} (${point.classification}).`,
+                linkTab: "affairs",
+                refId: point.id,
+            },
+        });
+    }
+
+    return point;
 };
 
 export const getTrainingPoints = async (
@@ -80,10 +124,44 @@ export const getTrainingPoints = async (
     });
 };
 
-export const createStudentRequest = async (data: { studentId: string; requestType: any; note?: string }) => {
+export const createStudentRequest = async (data: {
+    studentId: string;
+    requestType: any;
+    note?: string;
+    scheduleId?: string;
+}) => {
+    if (data.requestType === "TRANSCRIPT") {
+        const openInvoices = await prisma.invoice.findMany({
+            where: {
+                studentId: data.studentId,
+                status: { in: ["UNPAID", "PARTIAL"] },
+            },
+            select: { id: true, totalAmount: true, paidAmount: true },
+        });
+        const debt = openInvoices.reduce((acc, inv) => acc + Math.max(0, inv.totalAmount - inv.paidAmount), 0);
+        if (debt > 0) {
+            throw new AppError(
+                400,
+                "TUITION_DEBT_BLOCKED",
+                `Sinh viên còn công nợ học phí (${debt.toLocaleString("vi-VN")} VNĐ) chưa hoàn tất, không thể yêu cầu cấp bảng điểm.`,
+                { remainingDebt: debt }
+            );
+        }
+    }
+
+    if (data.scheduleId) {
+        const schedule = await prisma.schedule.findUnique({ where: { id: data.scheduleId } });
+        if (!schedule) {
+            throw new AppError(404, "SCHEDULE_NOT_FOUND", "Không tìm thấy buổi học đính kèm đơn xin nghỉ.");
+        }
+    }
+
     return prisma.studentRequest.create({
         data: {
-            ...data,
+            studentId: data.studentId,
+            requestType: data.requestType,
+            note: data.note,
+            scheduleId: data.scheduleId ?? null,
             status: "PENDING",
         },
         include: {
@@ -139,7 +217,7 @@ export const getAllStudentRequests = async (
 
 export const updateStudentRequest = async (
     requestId: string,
-    data: { status: any; resultAttachmentUrl?: string },
+    data: { status: any; feedback?: string; resultAttachmentUrl?: string; syncStudentStatus?: boolean },
     user?: { role: string; teacherId?: string }
 ) => {
     const request = await prisma.studentRequest.findUnique({
@@ -149,14 +227,66 @@ export const updateStudentRequest = async (
     if (!request) throw new AppError(404, "REQUEST_NOT_FOUND", "Không tìm thấy đơn yêu cầu.");
 
     if (user?.role === "TEACHER" && request.student.homeroomClass?.advisorId !== user.teacherId) {
-        throw new AppError(403, "FORBIDDEN", "Bạn chỉ có quyền xử lý đơn của sinh viên lớp chủ nhiệm.");
+        throw new AppError(403, "ADVISOR_NOT_HOMEROOM_OWNER", "Bạn chỉ có quyền xử lý đơn của sinh viên lớp chủ nhiệm.");
     }
 
-    return prisma.studentRequest.update({
-        where: { id: requestId },
-        data,
-        include: {
-            student: { include: { user: { include: { profile: true } } } },
-        },
+    return prisma.$transaction(async (tx) => {
+        const updated = await tx.studentRequest.update({
+            where: { id: requestId },
+            data: {
+                status: data.status,
+                ...(data.feedback !== undefined ? { feedback: data.feedback } : {}),
+                ...(data.resultAttachmentUrl !== undefined ? { resultAttachmentUrl: data.resultAttachmentUrl } : {}),
+            },
+            include: {
+                student: { include: { user: { include: { profile: true } } } },
+            },
+        });
+
+        if (data.status === "APPROVED") {
+            if (
+                (request.requestType === "RESERVATION" || request.requestType === "LEAVE_OF_ABSENCE") &&
+                data.syncStudentStatus !== false
+            ) {
+                await tx.student.update({
+                    where: { id: request.studentId },
+                    data: { status: "SUSPENDED" },
+                });
+            }
+
+            if (request.requestType === "CLASS_LEAVE" && request.scheduleId) {
+                await tx.attendance.upsert({
+                    where: {
+                        scheduleId_studentId: {
+                            scheduleId: request.scheduleId,
+                            studentId: request.studentId,
+                        },
+                    },
+                    update: {
+                        status: "EXCUSED",
+                        notes: data.feedback || "Nghỉ học có phép (đơn được CTSV duyệt)",
+                    },
+                    create: {
+                        scheduleId: request.scheduleId,
+                        studentId: request.studentId,
+                        status: "EXCUSED",
+                        notes: data.feedback || "Nghỉ học có phép (đơn được CTSV duyệt)",
+                    },
+                });
+            }
+        }
+
+        await tx.unifiedNotification.create({
+            data: {
+                userId: request.student.userId,
+                source: "AFFAIRS",
+                title: `Cập nhật đơn ${request.requestType}: ${data.status}`,
+                content: data.feedback || `Trạng thái đơn của bạn đã chuyển sang ${data.status}.`,
+                linkTab: "affairs",
+                refId: updated.id,
+            },
+        });
+
+        return updated;
     });
 };

@@ -35,8 +35,10 @@ enum StudentStatus {
 enum ClassStatus {
   PENDING
   OPEN
+  CONFIRMED
   CLOSED
   CANCELLED
+  COMPLETED
 }
 
 enum RegistrationType {
@@ -48,6 +50,7 @@ enum RegistrationType {
 enum RegistrationStatus {
   ENROLLED
   WITHDRAWN
+  WAITLISTED
   CANCELLED
 }
 
@@ -84,6 +87,11 @@ enum RequestType {
   INTERNSHIP_REFERRAL
   ID_CARD_REPLACEMENT
   TRANSCRIPT
+  MILITARY_DEFERRAL
+  LEAVE_OF_ABSENCE
+  RESERVATION
+  CLASS_LEAVE
+  OTHER
 }
 
 enum RequestStatus {
@@ -128,6 +136,40 @@ enum AssignmentApprovalStatus {
   REJECTED
 }
 
+enum AcademicTermPhase {
+  PLANNING
+  REGISTRATION
+  ADD_DROP
+  IN_PROGRESS
+  EXAM
+  GRADING
+  CLOSED
+}
+
+enum RoomType {
+  LECTURE
+  LAB
+  COMPUTER
+  AUDITORIUM
+  ONLINE
+}
+
+enum AcademicStanding {
+  GOOD_STANDING
+  WARNING_LEVEL_1
+  WARNING_LEVEL_2
+  PROBATION
+  FORCED_WITHDRAWAL
+  ELIGIBLE_GRADUATION
+}
+
+enum PaymentStatus {
+  PENDING
+  CONFIRMED
+  REJECTED
+  REFUNDED
+}
+
 // -----------------------------------------------------------------------------
 // CORE & USERS
 // -----------------------------------------------------------------------------
@@ -137,8 +179,9 @@ model User {
   email        String @unique
   passwordHash String
 
-  role   Role       @default(STUDENT)
-  status UserStatus @default(ACTIVE)
+  role      Role       @default(STUDENT)
+  status    UserStatus @default(ACTIVE)
+  isAuditor Boolean    @default(false)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -147,9 +190,11 @@ model User {
   student Student?
   teacher Teacher?
 
-  refreshTokens     RefreshToken[]
-  collectedPayments PaymentTransaction[] @relation("CollectedBy")
-  auditedGrades     GradeAuditLog[]      @relation("ModifiedBy")
+  refreshTokens        RefreshToken[]
+  collectedPayments    PaymentTransaction[]  @relation("CollectedBy")
+  auditedGrades        GradeAuditLog[]       @relation("ModifiedBy")
+  uploadedFiles        UploadedFile[]
+  unifiedNotifications UnifiedNotification[]
 
   // LMS relations
   forumThreads      ForumThread[]        @relation("ThreadAuthor")
@@ -251,6 +296,10 @@ model Student {
   groupMemberships      AssignmentGroupMember[]
   quizAttempts          QuizAttempt[]
   meetingAttendances    MeetingAttendanceLog[]
+  standingRecords       AcademicStandingRecord[]
+  scholarships          StudentScholarship[]
+  disciplineRecords     DisciplineRecord[]
+  evaluationSubmissions TeacherEvaluationSubmission[]
   appointments          OfficeHourAppointment[] @relation("StudentInAppointment")
 }
 
@@ -378,7 +427,8 @@ model Curriculum {
   cohort      String // e.g., "K18", "K22"
   name        String // e.g., "Khung chương trình KTPM K22"
   
-  courses     CurriculumCourse[]
+  courses        CurriculumCourse[]
+  electiveGroups CurriculumElectiveGroup[]
 
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -386,19 +436,33 @@ model Curriculum {
   @@unique([majorId, cohort])
 }
 
+model CurriculumElectiveGroup {
+  id           String   @id @default(uuid())
+  curriculumId String
+  curriculum   Curriculum @relation(fields: [curriculumId], references: [id], onDelete: Cascade)
+  name         String
+  minCredits   Int      @default(3)
+  createdAt    DateTime @default(now())
+
+  courses      CurriculumCourse[]
+}
+
 model CurriculumCourse {
-  id            String @id @default(uuid())
-  curriculumId  String
-  curriculum    Curriculum @relation(fields: [curriculumId], references: [id], onDelete: Cascade)
+  id              String @id @default(uuid())
+  curriculumId    String
+  curriculum      Curriculum @relation(fields: [curriculumId], references: [id], onDelete: Cascade)
   
-  courseId      String
-  course        Course @relation(fields: [courseId], references: [id])
+  courseId        String
+  course          Course @relation(fields: [courseId], references: [id])
 
-  semester      Int     // 1, 2, 3...
-  isRequired    Boolean @default(true)
+  electiveGroupId String?
+  electiveGroup   CurriculumElectiveGroup? @relation(fields: [electiveGroupId], references: [id], onDelete: SetNull)
 
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  semester        Int     // 1, 2, 3...
+  isRequired      Boolean @default(true)
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
 
   @@unique([curriculumId, courseId])
 }
@@ -430,6 +494,7 @@ model Course {
   theoryCredits   Int     @default(2)
   practiceCredits Int     @default(1)
   description     String?
+  isActive        Boolean @default(true)
 
   departmentId String?
   department   Department? @relation(fields: [departmentId], references: [id])
@@ -491,24 +556,30 @@ model Class {
   maxCapacity Int         @default(60)
   status      ClassStatus @default(PENDING)
 
-  students       ClassStudent[]
-  practiceGroups ClassPracticeGroup[]
-  schedules      Schedule[]
-  exams          Exam[]
-  grades         Grade[]
+  processWeight Float     @default(0.2)
+  midtermWeight Float     @default(0.3)
+  finalWeight   Float     @default(0.5)
 
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
-  syllabus            Json?
-  lmsmodules          LMSModule[]
-  assignments         Assignment[]
-  assignmentGroups    AssignmentGroup[]
-  quizzes             Quiz[]
-  forumThreads        ForumThread[]
-  virtualClassrooms   VirtualClassroom[]
-  gradeWeightConfig   GradeWeightConfig?
-  announcements       CourseAnnouncement[]
-  team                Team?
+  students              ClassStudent[]
+  practiceGroups        ClassPracticeGroup[]
+  schedules             Schedule[]
+  exams                 Exam[]
+  grades                Grade[]
+
+  createdAt             DateTime                      @default(now())
+  updatedAt             DateTime                      @updatedAt
+  syllabus              Json?
+  lmsmodules            LMSModule[]
+  assignments           Assignment[]
+  assignmentGroups      AssignmentGroup[]
+  quizzes               Quiz[]
+  forumThreads          ForumThread[]
+  virtualClassrooms     VirtualClassroom[]
+  gradeWeightConfig     GradeWeightConfig?
+  announcements         CourseAnnouncement[]
+  lmsSyncLogs           LmsGradebookSyncLog[]
+  evaluationSubmissions TeacherEvaluationSubmission[]
+  team                  Team?
 }
 
 model ClassPracticeGroup {
@@ -548,6 +619,8 @@ model ClassStudent {
   registrationStatus RegistrationStatus @default(ENROLLED)
   isManualOverride   Boolean            @default(false)
   enrolledAt         DateTime           @default(now())
+  withdrawnAt        DateTime?
+  waitlistPosition   Int?
 
   @@unique([classId, studentId])
 }
@@ -567,10 +640,15 @@ model Schedule {
   date             DateTime @db.Date
   shift            String
   room             String
-  type             String   @default("OFFLINE") // OFFLINE, ONLINE, EXAM
+  type             String   @default("OFFLINE") // OFFLINE, ONLINE, EXAM, MAKEUP
   status           String   @default("ACTIVE")  // ACTIVE, SUSPENDED, RESCHEDULED, MAKEUP
   suspensionReason String?
   meetingUrl       String?
+  teamMeetingId    String?
+
+  attendanceLocked   Boolean   @default(false)
+  attendanceLockedBy String?
+  attendanceLockedAt DateTime?
 
   attendances Attendance[]
 
@@ -605,11 +683,13 @@ model Exam {
   classId String
   class   Class  @relation(fields: [classId], references: [id])
 
-  examDate   DateTime
-  examType   ExamType
-  shift      String?
-  room       String?
-  scheduleId String?
+  examDate        DateTime
+  examType        ExamType
+  durationMinutes Int      @default(90)
+  shift           String?
+  room            String?
+  scheduleId      String?
+  proctorIds      String[] @default([])
 
   rooms ExamRoom[]
 
@@ -636,6 +716,7 @@ model ExamStudent {
   student   Student @relation(fields: [studentId], references: [id])
 
   sbd                 String // Số báo danh
+  seatNumber          Int     @default(1)
   isEligible          Boolean @default(true)
   ineligibilityReason String?
 
@@ -718,10 +799,14 @@ model Invoice {
   totalCredits   Int   @default(0)
   pricePerCredit Float @default(0)
 
-  totalAmount Float
-  paidAmount  Float         @default(0)
-  status      InvoiceStatus @default(UNPAID)
-  dueDate     DateTime
+  totalAmount    Float
+  paidAmount     Float         @default(0)
+  discountAmount Float         @default(0)
+  discountReason String?
+  creditBalance  Float         @default(0)
+  lastSyncedAt   DateTime?
+  status         InvoiceStatus @default(UNPAID)
+  dueDate        DateTime
 
   items    InvoiceItem[]
   payments PaymentTransaction[]
@@ -751,12 +836,21 @@ model PaymentTransaction {
 
   amount         Float
   paymentMethod  PaymentMethod
-  transactionRef String? // Mã giao dịch VNPay/MoMo
+  status         PaymentStatus @default(CONFIRMED)
+  transactionRef String?       // Mã giao dịch VNPay/MoMo
+  receiptNumber  String?
+  proofUrl       String?
+  submittedById  String?
+  confirmedById  String?
+  confirmedAt    DateTime?
+  rejectReason   String?
 
   collectedById String? // Thu ngân (nếu đóng tiền mặt)
   collectedBy   User?   @relation("CollectedBy", fields: [collectedById], references: [id])
 
   paidAt DateTime @default(now())
+
+  @@index([receiptNumber])
 }
 
 // -----------------------------------------------------------------------------
@@ -770,13 +864,17 @@ model TrainingPoint {
   academicYear String
   semester     Int
 
-  selfScore    Int?
-  classScore   Int?
-  advisorScore Int?
-  finalScore   Int?
+  selfScore         Int?
+  classScore        Int?
+  advisorScore      Int?
+  ctsvScore         Int?
+  ctsvNote          String?
+  ctsvFinalizedById String?
+  ctsvFinalizedAt   DateTime?
+  finalScore        Int?
 
   classification String? // Xuất sắc, Tốt, Khá...
-  status         String  @default("SELF_GRADING") // SELF_GRADING, APPROVED...
+  status         String  @default("SELF_GRADING") // SELF_GRADING, CLASS_GRADING, ADVISOR_GRADING, ADVISOR_APPROVED, APPROVED
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -792,7 +890,13 @@ model StudentRequest {
   requestType         RequestType
   status              RequestStatus @default(PENDING)
   note                String?
+  feedback            String?
   resultAttachmentUrl String?
+  scheduleId          String?
+  advisorApproved     Boolean?
+  advisorFeedback     String?
+  advisorId           String?
+  advisorReviewedAt   DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -846,8 +950,12 @@ model RescheduleRequest {
   newShift String?
   newRoom  String?
 
-  reason String
-  status RescheduleStatus @default(PENDING)
+  reason           String
+  status           RescheduleStatus @default(PENDING)
+  reviewedById     String?
+  reviewNote       String?
+  reviewedAt       DateTime?
+  makeupScheduleId String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1187,16 +1295,19 @@ model VirtualClassroom {
   classId String
   class   Class  @relation(fields: [classId], references: [id], onDelete: Cascade)
 
-  title        String
-  platform     String    @default("JITSI")
-  meetingUrl   String
-  roomPassword String?
-  startTime    DateTime
-  endTime      DateTime?
-  recordings   Json?
+  title         String
+  platform      String    @default("JITSI")
+  meetingUrl    String
+  roomPassword  String?
+  teamMeetingId String?
+  startTime     DateTime
+  endTime       DateTime?
+  recordings    Json?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  @@index([teamMeetingId])
 }
 
 model GradeWeightConfig {
@@ -1257,10 +1368,14 @@ model RescoreRequest {
   studentId String
   student   Student @relation(fields: [studentId], references: [id])
 
-  reason         String
-  status         RequestStatus @default(PENDING)
-  newScore       Float?
-  resolutionNote String?
+  reason             String
+  status             RequestStatus @default(PENDING)
+  newScore           Float?
+  resolutionNote     String?
+  teacherReviewScore Float?
+  teacherReviewNote  String?
+  teacherReviewedBy  String?
+  teacherReviewedAt  DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1346,7 +1461,8 @@ model ChannelMember {
   userId String
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  joinedAt DateTime @default(now())
+  addedById String?
+  joinedAt  DateTime @default(now())
 
   @@unique([channelId, userId])
 }
@@ -1451,6 +1567,7 @@ model MeetingAttendanceLog {
 
   joinedAt             DateTime  @default(now())
   leftAt               DateTime?
+  durationSeconds      Int       @default(0)
   totalDurationMinutes Int       @default(0)
   status               String    @default("PRESENT") // PRESENT, LATE, ABSENT
 
@@ -1606,4 +1723,175 @@ model ActivityFeedItem {
   isRead    Boolean @default(false)
 
   createdAt DateTime @default(now())
+}
+
+// -----------------------------------------------------------------------------
+// P1-P3 EXTENSIONS (Terms, Rooms, Standing, Policy, CTSV, Upload, Notifications)
+// -----------------------------------------------------------------------------
+
+model AcademicTerm {
+  id           String            @id @default(uuid())
+  code         String            @unique
+  academicYear String
+  semester     Int
+  name         String
+  startDate    DateTime
+  endDate      DateTime
+  phase        AcademicTermPhase @default(PLANNING)
+  isCurrent    Boolean           @default(false)
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  @@unique([academicYear, semester])
+}
+
+model Room {
+  id        String   @id @default(uuid())
+  code      String   @unique
+  name      String
+  building  String?
+  capacity  Int      @default(60)
+  roomType  RoomType @default(LECTURE)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model AcademicStandingRecord {
+  id            String           @id @default(uuid())
+  studentId     String
+  student       Student          @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  academicYear  String
+  semester      Int
+  termGpa       Float
+  cumulativeGpa Float
+  termCredits   Int
+  earnedCredits Int
+  debtCredits   Int
+  standing      AcademicStanding
+  reason        String?
+  advisorNote   String?
+  evaluatedById String?
+  evaluatedAt   DateTime         @default(now())
+
+  @@unique([studentId, academicYear, semester])
+}
+
+model TuitionPolicyExemption {
+  id              String   @id @default(uuid())
+  policyCode      String   @unique
+  name            String
+  discountPercent Float
+  description     String?
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+model Scholarship {
+  id            String               @id @default(uuid())
+  code          String               @unique
+  name          String
+  academicYear  String
+  semester      Int
+  amount        Float
+  minGpa        Float                @default(3.2)
+  minTrainingPt Float                @default(80)
+  quota         Int?
+  isActive      Boolean              @default(true)
+  createdAt     DateTime             @default(now())
+  grants        StudentScholarship[]
+}
+
+model StudentScholarship {
+  id            String      @id @default(uuid())
+  scholarshipId String
+  scholarship   Scholarship @relation(fields: [scholarshipId], references: [id], onDelete: Cascade)
+  studentId     String
+  student       Student     @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  amount        Float
+  status        String      @default("GRANTED")
+  decisionNo    String?
+  grantedAt     DateTime    @default(now())
+
+  @@unique([scholarshipId, studentId])
+}
+
+model DisciplineRecord {
+  id             String   @id @default(uuid())
+  studentId      String
+  student        Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  academicYear   String
+  semester       Int
+  level          String // REPRIMAND, WARNING, SUSPENSION, EXPULSION
+  decisionNumber String
+  effectiveDate  DateTime
+  reason         String
+  createdById    String
+  createdAt      DateTime @default(now())
+}
+
+model TeacherEvaluationSurvey {
+  id           String                        @id @default(uuid())
+  academicYear String
+  semester     Int
+  title        String
+  isOpen       Boolean                       @default(true)
+  questions    Json
+  createdAt    DateTime                      @default(now())
+  submissions  TeacherEvaluationSubmission[]
+}
+
+model TeacherEvaluationSubmission {
+  id        String                  @id @default(uuid())
+  surveyId  String
+  survey    TeacherEvaluationSurvey @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  classId   String
+  class     Class                   @relation(fields: [classId], references: [id], onDelete: Cascade)
+  studentId String
+  student   Student                 @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  ratings   Json
+  comment   String?
+  createdAt DateTime                @default(now())
+
+  @@unique([surveyId, classId, studentId])
+}
+
+model UploadedFile {
+  id           String   @id @default(uuid())
+  originalName String
+  mimeType     String
+  sizeBytes    Int
+  storageKey   String
+  url          String
+  uploadedById String
+  uploadedBy   User     @relation(fields: [uploadedById], references: [id], onDelete: Cascade)
+  scope        String   @default("GENERAL")
+  createdAt    DateTime @default(now())
+}
+
+model LmsGradebookSyncLog {
+  id           String   @id @default(uuid())
+  classId      String
+  class        Class    @relation(fields: [classId], references: [id], onDelete: Cascade)
+  syncedById   String
+  syncedCount  Int
+  skippedCount Int
+  details      Json?
+  createdAt    DateTime @default(now())
+}
+
+model UnifiedNotification {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  source    String // LMS, TEAMS, AFFAIRS, ACADEMIC, FINANCE, EXAM
+  title     String
+  content   String
+  linkTab   String?
+  refId     String?
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([userId, isRead])
 }

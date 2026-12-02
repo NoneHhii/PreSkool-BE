@@ -1,7 +1,7 @@
 import type { Request, Response } from "express";
 import * as lmsService from "./lms.service.ts";
 import * as validation from "./lms.validation.ts";
-import { buildUploadedFilePayload } from "../../config/upload.ts";
+import { persistUploadedFile, resolveUploadedFilePayload } from "../../config/upload.ts";
 import { handleControllerError } from "../../utils/errors.ts";
 
 // =============================================================================
@@ -17,7 +17,9 @@ export const uploadFile = async (req: Request, res: Response) => {
                 message: "Vui lòng chọn tệp đính kèm cần tải lên (multipart/form-data).",
             });
         }
-        const payload = buildUploadedFilePayload(req, req.file);
+        const userId = (req as any).user.userId;
+        const scope = (req.body?.scope || req.query.scope || "LMS") as string;
+        const payload = await persistUploadedFile(req, req.file, userId, scope);
         return res.status(201).json({
             message: "Tải tệp lên máy chủ thành công",
             data: payload,
@@ -118,7 +120,7 @@ export const addMaterial = async (req: Request, res: Response) => {
         let payload = { ...req.body };
 
         if (req.file) {
-            const uploaded = buildUploadedFilePayload(req, req.file);
+            const uploaded = await resolveUploadedFilePayload(req, req.file, "LMS_MATERIAL");
             payload = {
                 ...payload,
                 url: payload.url || uploaded.url,
@@ -292,7 +294,7 @@ export const submitAssignment = async (req: Request, res: Response) => {
         const assignmentId = req.params.assignmentId as string;
         let payload = { ...req.body };
         if (req.file) {
-            const uploaded = buildUploadedFilePayload(req, req.file);
+            const uploaded = await resolveUploadedFilePayload(req, req.file, "LMS_SUBMISSION");
             payload = {
                 ...payload,
                 fileUrl: payload.fileUrl || uploaded.url,
@@ -313,10 +315,11 @@ export const submitAssignment = async (req: Request, res: Response) => {
 export const getSubmissions = async (req: Request, res: Response) => {
     try {
         const assignmentId = req.params.assignmentId as string;
-        const submissions = await lmsService.getSubmissionsByAssignment(assignmentId);
+        const user = (req as any).user;
+        const submissions = await lmsService.getSubmissionsByAssignment(assignmentId, user);
         return res.status(200).json({ message: "Success", data: submissions });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
@@ -359,8 +362,32 @@ export const getQuestions = async (req: Request, res: Response) => {
             lmsType: lmsType as any
         });
         return res.status(200).json({ message: "Success", data: questions });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const updateQuestion = async (req: Request, res: Response) => {
+    try {
+        const questionId = req.params.questionId as string;
+        const result = validation.updateQuestionBankSchema.safeParse(req.body);
+        if (!result.success) {
+            return res.status(400).json({ statusCode: 400, errorCode: "VALIDATION_ERROR", message: "Dữ liệu cập nhật câu hỏi không hợp lệ.", errors: result.error.flatten() });
+        }
+        const updated = await lmsService.updateQuestion(questionId, result.data);
+        return res.status(200).json({ message: "Cập nhật câu hỏi thành công", data: updated });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const deleteQuestion = async (req: Request, res: Response) => {
+    try {
+        const questionId = req.params.questionId as string;
+        const deleted = await lmsService.deleteQuestion(questionId);
+        return res.status(200).json({ message: "Đã xóa câu hỏi khỏi ngân hàng", data: deleted });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
@@ -371,8 +398,32 @@ export const createQuiz = async (req: Request, res: Response) => {
 
         const quiz = await lmsService.createQuiz(result.data);
         return res.status(201).json({ message: "Quiz created", data: quiz });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const updateQuiz = async (req: Request, res: Response) => {
+    try {
+        const quizId = req.params.quizId as string;
+        const result = validation.updateQuizSchema.safeParse(req.body);
+        if (!result.success) {
+            return res.status(400).json({ statusCode: 400, errorCode: "VALIDATION_ERROR", message: "Dữ liệu cập nhật đề thi không hợp lệ.", errors: result.error.flatten() });
+        }
+        const updated = await lmsService.updateQuiz(quizId, result.data);
+        return res.status(200).json({ message: "Cập nhật đề thi thành công", data: updated });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const deleteQuiz = async (req: Request, res: Response) => {
+    try {
+        const quizId = req.params.quizId as string;
+        const deleted = await lmsService.deleteQuiz(quizId);
+        return res.status(200).json({ message: "Đã xóa đề thi thành công", data: deleted });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
@@ -390,7 +441,7 @@ export const getQuizzes = async (req: Request, res: Response) => {
 export const startQuiz = async (req: Request, res: Response) => {
     try {
         const studentId = (req as any).user?.studentId;
-        if (!studentId) return res.status(403).json({ message: "Only students can take quizzes" });
+        if (!studentId) return res.status(403).json({ statusCode: 403, errorCode: "FORBIDDEN", message: "Only students can take quizzes" });
 
         const quizId = req.params.quizId as string;
         const password = req.body?.password;
@@ -398,15 +449,15 @@ export const startQuiz = async (req: Request, res: Response) => {
 
         const attempt = await lmsService.startQuizAttempt(quizId, studentId, password, clientIp);
         return res.status(200).json({ message: "Quiz started", data: attempt });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
 export const saveQuizAnswer = async (req: Request, res: Response) => {
     try {
         const studentId = (req as any).user?.studentId;
-        if (!studentId) return res.status(403).json({ message: "Unauthorized" });
+        if (!studentId) return res.status(403).json({ statusCode: 403, errorCode: "FORBIDDEN", message: "Unauthorized" });
 
         const attemptId = req.params.attemptId as string;
         const result = validation.saveQuizAnswerSchema.safeParse(req.body);
@@ -414,15 +465,15 @@ export const saveQuizAnswer = async (req: Request, res: Response) => {
 
         const saved = await lmsService.saveQuizAnswer(attemptId, studentId, result.data.questionBankId, result.data.studentAnswer);
         return res.status(200).json({ message: "Answer saved", data: saved });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
 export const logCheating = async (req: Request, res: Response) => {
     try {
         const studentId = (req as any).user?.studentId;
-        if (!studentId) return res.status(403).json({ message: "Unauthorized" });
+        if (!studentId) return res.status(403).json({ statusCode: 403, errorCode: "FORBIDDEN", message: "Unauthorized" });
 
         const attemptId = req.params.attemptId as string;
         const result = validation.logCheatingSchema.safeParse(req.body);
@@ -430,21 +481,21 @@ export const logCheating = async (req: Request, res: Response) => {
 
         await lmsService.logCheatingEvent(attemptId, studentId, result.data.event, result.data.details);
         return res.status(200).json({ message: "Event logged" });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
 export const submitQuiz = async (req: Request, res: Response) => {
     try {
         const studentId = (req as any).user?.studentId;
-        if (!studentId) return res.status(403).json({ message: "Unauthorized" });
+        if (!studentId) return res.status(403).json({ statusCode: 403, errorCode: "FORBIDDEN", message: "Unauthorized" });
 
         const attemptId = req.params.attemptId as string;
         const submitted = await lmsService.submitQuizAttempt(attemptId, studentId);
         return res.status(200).json({ message: "Quiz submitted successfully", data: submitted });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
@@ -585,12 +636,19 @@ export const updateRecordings = async (req: Request, res: Response) => {
     try {
         const classroomId = req.params.classroomId as string;
         const result = validation.updateRecordingsSchema.safeParse(req.body);
-        if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
+        if (!result.success) {
+            return res.status(400).json({
+                statusCode: 400,
+                errorCode: "VALIDATION_ERROR",
+                message: "Dữ liệu ghi hình không hợp lệ.",
+                errors: result.error.flatten(),
+            });
+        }
 
-        const updated = await lmsService.updateClassroomRecordings(classroomId, result.data.recordings);
-        return res.status(200).json({ message: "Recordings updated", data: updated });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+        const updated = await lmsService.updateClassroomRecordings(classroomId, result.data);
+        return res.status(200).json({ message: "Cập nhật video ghi hình thành công", data: updated });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
@@ -637,10 +695,41 @@ export const getGradebook = async (req: Request, res: Response) => {
 export const syncGradebook = async (req: Request, res: Response) => {
     try {
         const classId = req.params.classId as string;
-        const result = await lmsService.syncGradebookToErp(classId);
-        return res.status(200).json(result);
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+        const userId = (req as any).user?.userId;
+        const result = await lmsService.syncGradebookToErp(classId, userId);
+        return res.status(200).json({ message: result.message, data: result });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const getSupervisionSummary = async (req: Request, res: Response) => {
+    try {
+        const academicYear = req.query.academicYear as string | undefined;
+        const semester = req.query.semester ? parseInt(req.query.semester as string, 10) : undefined;
+        const data = await lmsService.getAdminSupervisionSummary(academicYear, semester);
+        return res.status(200).json({ message: "Lấy báo cáo giám sát LMS thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const sendAtRiskReminders = async (req: Request, res: Response) => {
+    try {
+        const classId = req.params.classId as string;
+        const result = validation.atRiskRemindersSchema.safeParse(req.body || {});
+        if (!result.success) {
+            return res.status(400).json({
+                statusCode: 400,
+                errorCode: "VALIDATION_ERROR",
+                message: "Dữ liệu nhắc nhở sinh viên không hợp lệ.",
+                errors: result.error.flatten(),
+            });
+        }
+        const data = await lmsService.sendAtRiskReminders(classId, result.data);
+        return res.status(200).json({ message: data.message, data });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
@@ -660,13 +749,11 @@ export const getAnalytics = async (req: Request, res: Response) => {
 
 export const getMyCalendar = async (req: Request, res: Response) => {
     try {
-        const studentId = (req as any).user?.studentId;
-        if (!studentId) return res.status(403).json({ message: "Calendar is tailored for students" });
-
-        const calendar = await lmsService.getStudentCalendar(studentId);
+        const user = (req as any).user;
+        const calendar = await lmsService.getUserCalendar(user);
         return res.status(200).json({ message: "Success", data: calendar });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 

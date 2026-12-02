@@ -187,6 +187,60 @@ export const unenrollStudent = async (req: Request, res: Response) => {
     }
 };
 
+export const updateRegistrationPeriod = async (req: Request, res: Response) => {
+    try {
+        const result = validation.updateRegistrationPeriodSchema.safeParse(req.body);
+        if (!result.success) return res.status(400).json({ statusCode: 400, errorCode: "VALIDATION_ERROR", message: "Dữ liệu cập nhật đợt đăng ký không hợp lệ", errors: result.error.flatten() });
+        const data = await registrationService.updateRegistrationPeriod(req.params.id as string, result.data);
+        return res.status(200).json({ message: "Cập nhật đợt đăng ký thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const deleteRegistrationPeriod = async (req: Request, res: Response) => {
+    try {
+        await registrationService.deleteRegistrationPeriod(req.params.id as string);
+        return res.status(200).json({ message: "Xóa đợt đăng ký thành công" });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const withdrawCourseOfficial = async (req: Request, res: Response) => {
+    try {
+        const studentId = (req as any).user.studentId;
+        if (!studentId) return res.status(403).json({ statusCode: 403, errorCode: "FORBIDDEN", message: "Chỉ sinh viên mới được phép rút học phần" });
+        const enforceMinCredits = Boolean(req.body?.enforceMinCredits);
+        const data = await registrationService.withdrawCourseOfficial(studentId, req.params.classId as string, enforceMinCredits);
+        return res.status(200).json({ message: `Đã rút học phần ${data.classCode} (điểm W)`, data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const joinWaitlist = async (req: Request, res: Response) => {
+    try {
+        const studentId = (req as any).user.studentId;
+        if (!studentId) return res.status(403).json({ statusCode: 403, errorCode: "FORBIDDEN", message: "Chỉ sinh viên mới được đăng ký hàng chờ" });
+        const data = await registrationService.joinWaitlist(studentId, req.params.classId as string);
+        return res.status(201).json({ message: `Đã thêm vào danh sách chờ vị trí #${data.waitlistPosition}`, data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const leaveWaitlist = async (req: Request, res: Response) => {
+    try {
+        const studentId = (req as any).user.studentId;
+        if (!studentId) return res.status(403).json({ statusCode: 403, errorCode: "FORBIDDEN", message: "Chỉ sinh viên mới được rời hàng chờ" });
+        const data = await registrationService.leaveWaitlist(studentId, req.params.classId as string);
+        return res.status(200).json({ message: "Đã rời khỏi danh sách chờ", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
 export const manualOverrideEnroll = async (req: Request, res: Response) => {
     try {
         const result = validation.enrollManualOverrideSchema.safeParse(req.body);
