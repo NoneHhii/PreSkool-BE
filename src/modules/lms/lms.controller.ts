@@ -1,10 +1,31 @@
 import type { Request, Response } from "express";
 import * as lmsService from "./lms.service.ts";
 import * as validation from "./lms.validation.ts";
+import { buildUploadedFilePayload } from "../../config/upload.ts";
+import { handleControllerError } from "../../utils/errors.ts";
 
 // =============================================================================
 // 1. KHÓA HỌC & HỌC LIỆU (COURSE CONTENT & MATERIALS)
 // =============================================================================
+
+export const uploadFile = async (req: Request, res: Response) => {
+    try {
+        if (!req.file) {
+            return res.status(400).json({
+                statusCode: 400,
+                errorCode: "FILE_REQUIRED",
+                message: "Vui lòng chọn tệp đính kèm cần tải lên (multipart/form-data).",
+            });
+        }
+        const payload = buildUploadedFilePayload(req, req.file);
+        return res.status(201).json({
+            message: "Tải tệp lên máy chủ thành công",
+            data: payload,
+        });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
 
 export const getCourseSpace = async (req: Request, res: Response) => {
     try {
@@ -12,8 +33,19 @@ export const getCourseSpace = async (req: Request, res: Response) => {
         const studentId = (req as any).user?.studentId;
         const space = await lmsService.getCourseSpace(classId, studentId);
         return res.status(200).json({ message: "Success", data: space });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const getModulesByClass = async (req: Request, res: Response) => {
+    try {
+        const classId = req.params.classId as string;
+        const studentId = (req as any).user?.studentId;
+        const modules = await lmsService.getModulesByClass(classId, studentId);
+        return res.status(200).json({ message: "Lấy danh sách chương học thành công", data: modules });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
@@ -32,13 +64,28 @@ export const updateSyllabus = async (req: Request, res: Response) => {
 
 export const createModule = async (req: Request, res: Response) => {
     try {
-        const result = validation.createLmsModuleSchema.safeParse(req.body);
+        const payload = {
+            ...req.body,
+            ...(req.params.classId ? { classId: req.params.classId } : {}),
+        };
+        const result = validation.createLmsModuleSchema.safeParse(payload);
         if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
 
         const module = await lmsService.createModule(result.data);
         return res.status(201).json({ message: "Module created", data: module });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const getModuleMaterials = async (req: Request, res: Response) => {
+    try {
+        const moduleId = req.params.moduleId as string;
+        const studentId = (req as any).user?.studentId;
+        const materials = await lmsService.getMaterialsByModule(moduleId, studentId);
+        return res.status(200).json({ message: "Lấy danh sách học liệu thành công", data: materials });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
@@ -68,13 +115,25 @@ export const deleteModule = async (req: Request, res: Response) => {
 export const addMaterial = async (req: Request, res: Response) => {
     try {
         const moduleId = req.params.moduleId as string;
-        const result = validation.addMaterialSchema.safeParse(req.body);
+        let payload = { ...req.body };
+
+        if (req.file) {
+            const uploaded = buildUploadedFilePayload(req, req.file);
+            payload = {
+                ...payload,
+                url: payload.url || uploaded.url,
+                type: payload.type || uploaded.materialType,
+                title: payload.title || uploaded.originalName,
+            };
+        }
+
+        const result = validation.addMaterialSchema.safeParse(payload);
         if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
 
         const material = await lmsService.addMaterialToModule(moduleId, result.data);
         return res.status(201).json({ message: "Material added", data: material });
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 
@@ -141,6 +200,16 @@ export const updateAssignment = async (req: Request, res: Response) => {
 
         const updated = await lmsService.updateAssignment(assignmentId, result.data);
         return res.status(200).json({ message: "Assignment updated", data: updated });
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message });
+    }
+};
+
+export const deleteAssignment = async (req: Request, res: Response) => {
+    try {
+        const assignmentId = req.params.assignmentId as string;
+        await lmsService.deleteAssignment(assignmentId);
+        return res.status(200).json({ message: "Assignment deleted" });
     } catch (error: any) {
         return res.status(400).json({ message: error.message });
     }
@@ -221,7 +290,17 @@ export const submitAssignment = async (req: Request, res: Response) => {
         if (!studentId) return res.status(403).json({ message: "Only students can submit assignments" });
 
         const assignmentId = req.params.assignmentId as string;
-        const result = validation.submitAssignmentSchema.safeParse(req.body);
+        let payload = { ...req.body };
+        if (req.file) {
+            const uploaded = buildUploadedFilePayload(req, req.file);
+            payload = {
+                ...payload,
+                fileUrl: payload.fileUrl || uploaded.url,
+                submissionType: payload.submissionType || "FILE",
+            };
+        }
+
+        const result = validation.submitAssignmentSchema.safeParse(payload);
         if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
 
         const submission = await lmsService.submitAssignment(assignmentId, studentId, result.data);

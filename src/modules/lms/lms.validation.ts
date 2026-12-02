@@ -12,14 +12,16 @@ export const updateSyllabusSchema = z.object({
 export const createLmsModuleSchema = z.object({
     classId: z.string().uuid(),
     title: z.string().min(1),
-    week: z.number().int().min(1),
-    order: z.number().int().optional()
+    week: z.coerce.number().int().min(1).default(1),
+    order: z.coerce.number().int().optional()
 });
+
+export const createLmsModuleByClassParamSchema = createLmsModuleSchema.omit({ classId: true });
 
 export const updateLmsModuleSchema = z.object({
     title: z.string().min(1).optional(),
-    week: z.number().int().min(1).optional(),
-    order: z.number().int().optional()
+    week: z.coerce.number().int().min(1).optional(),
+    order: z.coerce.number().int().optional()
 });
 
 export const addMaterialSchema = z.object({

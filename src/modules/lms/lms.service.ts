@@ -1,8 +1,67 @@
 import prisma from "../../config/prisma.ts";
+import { AppError } from "../../utils/errors.ts";
 
 // =============================================================================
 // 1. KHÔNG GIAN KHÓA HỌC & HỌC LIỆU (COURSE CONTENT & MATERIALS)
 // =============================================================================
+
+const mapMaterialsWithStatus = (materials: any[]) => {
+    let totalMaterials = 0;
+    let completedMaterials = 0;
+
+    const mapped = materials.map((mat: any) => {
+        totalMaterials++;
+        const studentProgress = mat.progresses?.[0];
+        const isCompleted = studentProgress?.isCompleted ?? false;
+        if (isCompleted) completedMaterials++;
+
+        let isLocked = false;
+        let lockReason: string | null = null;
+
+        if (mat.unlockAt && new Date() < new Date(mat.unlockAt)) {
+            isLocked = true;
+            lockReason = `Mở khóa vào lúc ${new Date(mat.unlockAt).toLocaleString("vi-VN")}`;
+        }
+
+        return {
+            id: mat.id,
+            moduleId: mat.moduleId,
+            title: mat.title,
+            type: mat.type,
+            url: isLocked ? null : mat.url,
+            description: mat.description,
+            unlockAt: mat.unlockAt,
+            createdAt: mat.createdAt,
+            updatedAt: mat.updatedAt,
+            isLocked,
+            lockReason,
+            isCompleted,
+            progressPercent: studentProgress?.progressPercent ?? 0,
+        };
+    });
+
+    return { mapped, totalMaterials, completedMaterials };
+};
+
+const mapModulesWithProgress = (lmsmodules: any[]) => {
+    let totalMaterials = 0;
+    let completedMaterials = 0;
+
+    const modulesWithAccess = lmsmodules.map((mod: any) => {
+        const res = mapMaterialsWithStatus(mod.materials || []);
+        totalMaterials += res.totalMaterials;
+        completedMaterials += res.completedMaterials;
+        return {
+            ...mod,
+            materials: res.mapped,
+        };
+    });
+
+    const overallProgress =
+        totalMaterials > 0 ? Math.round((completedMaterials / totalMaterials) * 100) : 0;
+
+    return { modulesWithAccess, overallProgress };
+};
 
 export const getCourseSpace = async (classId: string, studentId?: string) => {
     const classRecord = await prisma.class.findUnique({
@@ -26,51 +85,9 @@ export const getCourseSpace = async (classId: string, studentId?: string) => {
         }
     });
 
-    if (!classRecord) throw new Error("Class not found");
+    if (!classRecord) throw new AppError(404, "CLASS_NOT_FOUND", "Không tìm thấy lớp học phần.");
 
-    // Calculate student progress if studentId is provided
-    let overallProgress = 0;
-    let totalMaterials = 0;
-    let completedMaterials = 0;
-
-    const modulesWithAccess = classRecord.lmsmodules.map((mod: any) => {
-        const materialsWithStatus = mod.materials.map((mat: any) => {
-            totalMaterials++;
-            const studentProgress = mat.progresses?.[0];
-            const isCompleted = studentProgress?.isCompleted ?? false;
-            if (isCompleted) completedMaterials++;
-
-            // Prerequisite check
-            let isLocked = false;
-            let lockReason: string | null = null;
-
-            if (mat.unlockAt && new Date() < new Date(mat.unlockAt)) {
-                isLocked = true;
-                lockReason = `Mở khóa vào lúc ${new Date(mat.unlockAt).toLocaleString('vi-VN')}`;
-            }
-
-            return {
-                id: mat.id,
-                title: mat.title,
-                type: mat.type,
-                url: isLocked ? null : mat.url, // Hide URL if locked
-                description: mat.description,
-                isLocked,
-                lockReason,
-                isCompleted,
-                progressPercent: studentProgress?.progressPercent ?? 0
-            };
-        });
-
-        return {
-            ...mod,
-            materials: materialsWithStatus
-        };
-    });
-
-    if (totalMaterials > 0) {
-        overallProgress = Math.round((completedMaterials / totalMaterials) * 100);
-    }
+    const { modulesWithAccess, overallProgress } = mapModulesWithProgress(classRecord.lmsmodules);
 
     return {
         classId: classRecord.id,
@@ -89,6 +106,43 @@ export const getCourseSpace = async (classId: string, studentId?: string) => {
     };
 };
 
+export const getModulesByClass = async (classId: string, studentId?: string) => {
+    const cls = await prisma.class.findUnique({ where: { id: classId }, select: { id: true } });
+    if (!cls) throw new AppError(404, "CLASS_NOT_FOUND", "Không tìm thấy lớp học phần.");
+
+    const modules = await prisma.lMSModule.findMany({
+        where: { classId },
+        include: {
+            materials: {
+                include: studentId
+                    ? { progresses: { where: { studentId } } }
+                    : undefined,
+                orderBy: { createdAt: "asc" },
+            },
+        },
+        orderBy: [{ order: "asc" }, { week: "asc" }],
+    });
+
+    return mapModulesWithProgress(modules).modulesWithAccess;
+};
+
+export const getMaterialsByModule = async (moduleId: string, studentId?: string) => {
+    const mod = await prisma.lMSModule.findUnique({
+        where: { id: moduleId },
+        include: {
+            materials: {
+                include: studentId
+                    ? { progresses: { where: { studentId } } }
+                    : undefined,
+                orderBy: { createdAt: "asc" },
+            },
+        },
+    });
+    if (!mod) throw new AppError(404, "MODULE_NOT_FOUND", "Không tìm thấy chương học.");
+
+    return mapMaterialsWithStatus(mod.materials).mapped;
+};
+
 export const updateSyllabus = async (classId: string, syllabusData: any) => {
     return prisma.class.update({
         where: { id: classId },
@@ -96,8 +150,28 @@ export const updateSyllabus = async (classId: string, syllabusData: any) => {
     });
 };
 
-export const createModule = async (data: any) => {
-    return prisma.lMSModule.create({ data });
+export const createModule = async (data: { classId: string; title: string; week?: number; order?: number }) => {
+    const cls = await prisma.class.findUnique({ where: { id: data.classId }, select: { id: true } });
+    if (!cls) throw new AppError(404, "CLASS_NOT_FOUND", "Không tìm thấy lớp học phần.");
+
+    let resolvedOrder = data.order;
+    if (resolvedOrder === undefined) {
+        const agg = await prisma.lMSModule.aggregate({
+            where: { classId: data.classId },
+            _max: { order: true },
+        });
+        resolvedOrder = (agg._max.order ?? 0) + 1;
+    }
+
+    return prisma.lMSModule.create({
+        data: {
+            classId: data.classId,
+            title: data.title,
+            week: data.week ?? resolvedOrder,
+            order: resolvedOrder,
+        },
+        include: { materials: true },
+    });
 };
 
 export const updateModule = async (moduleId: string, data: any) => {
@@ -108,7 +182,26 @@ export const updateModule = async (moduleId: string, data: any) => {
 };
 
 export const deleteModule = async (moduleId: string) => {
-    return prisma.lMSModule.delete({ where: { id: moduleId } });
+    return prisma.$transaction(async (tx) => {
+        const materials = await tx.lMSMaterial.findMany({
+            where: { moduleId },
+            select: { id: true },
+        });
+        const materialIds = materials.map((m) => m.id);
+        if (materialIds.length > 0) {
+            await tx.materialProgress.deleteMany({
+                where: { materialId: { in: materialIds } },
+            });
+            await tx.lMSMaterial.deleteMany({
+                where: { id: { in: materialIds } },
+            });
+        }
+        await tx.forumThread.updateMany({
+            where: { moduleId },
+            data: { moduleId: null },
+        });
+        return tx.lMSModule.delete({ where: { id: moduleId } });
+    });
 };
 
 export const addMaterialToModule = async (moduleId: string, data: any) => {
@@ -128,7 +221,10 @@ export const updateMaterial = async (materialId: string, data: any) => {
 };
 
 export const deleteMaterial = async (materialId: string) => {
-    return prisma.lMSMaterial.delete({ where: { id: materialId } });
+    return prisma.$transaction(async (tx) => {
+        await tx.materialProgress.deleteMany({ where: { materialId } });
+        return tx.lMSMaterial.delete({ where: { id: materialId } });
+    });
 };
 
 export const updateMaterialProgress = async (materialId: string, studentId: string, data: { isCompleted?: boolean; progressPercent?: number }) => {
@@ -165,6 +261,13 @@ export const updateAssignment = async (assignmentId: string, data: any) => {
     return prisma.assignment.update({
         where: { id: assignmentId },
         data
+    });
+};
+
+export const deleteAssignment = async (assignmentId: string) => {
+    return prisma.$transaction(async (tx) => {
+        await tx.assignmentSubmission.deleteMany({ where: { assignmentId } });
+        return tx.assignment.delete({ where: { id: assignmentId } });
     });
 };
 

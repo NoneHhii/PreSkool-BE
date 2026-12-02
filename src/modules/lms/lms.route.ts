@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { authenticate } from "../../middleware/auth.middleware.ts";
 import { requireRole } from "../../middleware/role.middleware.ts";
+import { handleOptionalCourseFileUpload } from "../../config/upload.ts";
 import * as lmsController from "./lms.controller.ts";
 
 const router = Router();
@@ -8,9 +9,18 @@ const router = Router();
 router.use(authenticate);
 
 // =============================================================================
+// 0. UPLOAD TỆP TIN LÊN SERVER (PERSISTENT DISK STORAGE)
+// =============================================================================
+router.post("/upload", requireRole("STUDENT", "TEACHER", "ADMIN"), handleOptionalCourseFileUpload, lmsController.uploadFile);
+router.post("/files/upload", requireRole("STUDENT", "TEACHER", "ADMIN"), handleOptionalCourseFileUpload, lmsController.uploadFile);
+router.post("/materials/upload", requireRole("TEACHER", "ADMIN"), handleOptionalCourseFileUpload, lmsController.uploadFile);
+
+// =============================================================================
 // 1. KHÔNG GIAN KHÓA HỌC & HỌC LIỆU (COURSE CONTENT & MATERIALS)
 // =============================================================================
 router.get("/classes/:classId/space", requireRole("STUDENT", "TEACHER", "ADMIN"), lmsController.getCourseSpace);
+router.get("/classes/:classId/modules", requireRole("STUDENT", "TEACHER", "ADMIN"), lmsController.getModulesByClass);
+router.post("/classes/:classId/modules", requireRole("TEACHER", "ADMIN"), lmsController.createModule);
 router.put("/classes/:classId/syllabus", requireRole("TEACHER", "ADMIN"), lmsController.updateSyllabus);
 
 // Modules (Tuần / Chương)
@@ -19,7 +29,8 @@ router.put("/modules/:moduleId", requireRole("TEACHER", "ADMIN"), lmsController.
 router.delete("/modules/:moduleId", requireRole("TEACHER", "ADMIN"), lmsController.deleteModule);
 
 // Học liệu (Materials & Prerequisite)
-router.post("/modules/:moduleId/materials", requireRole("TEACHER", "ADMIN"), lmsController.addMaterial);
+router.get("/modules/:moduleId/materials", requireRole("STUDENT", "TEACHER", "ADMIN"), lmsController.getModuleMaterials);
+router.post("/modules/:moduleId/materials", requireRole("TEACHER", "ADMIN"), handleOptionalCourseFileUpload, lmsController.addMaterial);
 router.put("/materials/:materialId", requireRole("TEACHER", "ADMIN"), lmsController.updateMaterial);
 router.delete("/materials/:materialId", requireRole("TEACHER", "ADMIN"), lmsController.deleteMaterial);
 router.post("/materials/:materialId/progress", requireRole("STUDENT"), lmsController.updateProgress);
@@ -29,6 +40,7 @@ router.post("/materials/:materialId/progress", requireRole("STUDENT"), lmsContro
 // =============================================================================
 router.post("/assignments", requireRole("TEACHER", "ADMIN"), lmsController.createAssignment);
 router.put("/assignments/:assignmentId", requireRole("TEACHER", "ADMIN"), lmsController.updateAssignment);
+router.delete("/assignments/:assignmentId", requireRole("TEACHER", "ADMIN"), lmsController.deleteAssignment);
 router.get("/classes/:classId/assignments", requireRole("STUDENT", "TEACHER", "ADMIN"), lmsController.getAssignments);
 router.get("/assignments/:assignmentId", requireRole("STUDENT", "TEACHER", "ADMIN"), lmsController.getAssignmentDetail);
 
@@ -39,7 +51,7 @@ router.get("/classes/:classId/assignment-groups", requireRole("STUDENT", "TEACHE
 router.post("/assignment-groups/:groupId/join", requireRole("STUDENT"), lmsController.joinAssignmentGroup);
 
 // Nộp bài & Chấm điểm
-router.post("/assignments/:assignmentId/submissions", requireRole("STUDENT"), lmsController.submitAssignment);
+router.post("/assignments/:assignmentId/submissions", requireRole("STUDENT"), handleOptionalCourseFileUpload, lmsController.submitAssignment);
 router.get("/assignments/:assignmentId/submissions", requireRole("TEACHER", "ADMIN"), lmsController.getSubmissions);
 router.put("/submissions/:submissionId/grade", requireRole("TEACHER", "ADMIN"), lmsController.gradeSubmission);
 
