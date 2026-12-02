@@ -7,12 +7,14 @@ export const getMySchedule = async (
     endDate?: string,
     includeTentative: boolean = false
 ) => {
-    const classFilter: any = { teacherId };
-    if (!includeTentative) {
-        classFilter.assignmentStatus = "APPROVED";
-    }
+    const approvalFilter = includeTentative ? {} : { assignmentStatus: "APPROVED" as const };
 
-    const where: any = { class: classFilter };
+    const where: any = {
+        OR: [
+            { class: { teacherId, ...approvalFilter } },
+            { practiceGroup: { teacherId }, class: approvalFilter },
+        ],
+    };
 
     if (startDate && endDate) {
         where.date = {
@@ -23,12 +25,16 @@ export const getMySchedule = async (
 
     const schedules = await prisma.schedule.findMany({
         where,
-        include: { class: { include: { course: true, department: true } } },
+        include: {
+            practiceGroup: true,
+            class: { include: { course: true, department: true } },
+        },
         orderBy: { date: 'asc' }
     });
 
     return schedules.map((s) => ({
         ...s,
+        sessionType: s.sessionType || (s.practiceGroupId ? "PRACTICE" : "THEORY"),
         isOfficial: s.class.assignmentStatus === "APPROVED",
         scheduleLabel: s.class.assignmentStatus === "APPROVED" ? "Chính thức" : "Dự kiến",
     }));
@@ -70,9 +76,10 @@ export const rollCall = async (scheduleId: string, attendances: { studentId: str
     const schedule = await prisma.schedule.findUnique({
         where: { id: scheduleId },
         include: {
+            practiceGroup: { select: { teacherId: true } },
             class: {
                 include: {
-                    students: { where: { registrationStatus: "ENROLLED" }, select: { studentId: true } }
+                    students: { where: { registrationStatus: "ENROLLED" }, select: { studentId: true, practiceGroupId: true } }
                 }
             }
         }
@@ -80,14 +87,21 @@ export const rollCall = async (scheduleId: string, attendances: { studentId: str
     if (!schedule) throw new Error("Không tìm thấy buổi học.");
     if (schedule.status === "SUSPENDED") throw new Error("Buổi học đang tạm ngưng, không thể điểm danh.");
     if (schedule.class.assignmentStatus !== "APPROVED") throw new Error("Lớp học phần chưa được Khoa duyệt chính thức.");
-    if (teacherId && schedule.class.teacherId !== teacherId) {
-        throw new Error("Bạn không phải giảng viên phụ trách lớp học phần này.");
+    if (
+        teacherId &&
+        schedule.class.teacherId !== teacherId &&
+        schedule.practiceGroup?.teacherId !== teacherId
+    ) {
+        throw new Error("Bạn không phải giảng viên phụ trách buổi học này.");
     }
 
-    const enrolledSet = new Set(schedule.class.students.map((s) => s.studentId));
+    const eligibleStudents = schedule.practiceGroupId
+        ? schedule.class.students.filter((s) => s.practiceGroupId === schedule.practiceGroupId)
+        : schedule.class.students;
+    const enrolledSet = new Set(eligibleStudents.map((s) => s.studentId));
     for (const att of attendances) {
         if (!enrolledSet.has(att.studentId)) {
-            throw new Error(`Sinh viên ${att.studentId} không thuộc danh sách lớp.`);
+            throw new Error(`Sinh viên ${att.studentId} không thuộc danh sách buổi học/nhóm thực hành này.`);
         }
     }
 

@@ -42,6 +42,7 @@ router.post("/classes/auto-assign", requireRole("ADMIN"), academicController.aut
 router.post("/classes/auto-assign-teachers", requireRole("ADMIN"), academicController.autoAssignTeachersToAllClasses);
 router.put("/classes/:id/teacher", requireRole("ADMIN"), academicController.updateClassTeacher);
 router.put("/classes/:id", requireRole("ADMIN"), academicController.updateClassTeacher);
+router.post("/classes/:id/practice-groups", requireRole("ADMIN"), academicController.configurePracticeGroups);
 router.post("/classes/:id/assign-students", requireRole("ADMIN"), academicController.assignStudentsToClass);
 router.post("/classes/:id/assign-homeroom", requireRole("ADMIN"), academicController.assignHomeroomToClass);
 

@@ -97,15 +97,68 @@ export const enrollStudent = async (req: Request, res: Response) => {
             });
         }
 
+        const parsedBody = validation.enrollClassBodySchema.safeParse(req.body ?? {});
+        if (!parsedBody.success) {
+            return res.status(400).json({
+                statusCode: 400,
+                errorCode: "VALIDATION_ERROR",
+                message: "Dữ liệu đăng ký học phần không hợp lệ",
+                errors: parsedBody.error.flatten(),
+            });
+        }
+
         const classId = req.params.classId as string;
-        const result = await registrationService.enrollStudent(studentId, classId, false);
+        const result = await registrationService.enrollStudent(
+            studentId,
+            classId,
+            false,
+            parsedBody.data?.practiceGroupId
+        );
         return res.status(201).json({
-            message: `Đăng ký lớp ${result.classCode} thành công`,
+            message: `Đăng ký lớp ${result.classCode}${result.practiceGroupCode ? ` (${result.practiceGroupCode})` : ""} thành công`,
             data: {
                 classId: result.classId,
+                practiceGroupId: result.practiceGroupId,
+                practiceGroupCode: result.practiceGroupCode,
                 enrolledCount: result.enrolledCount,
                 currentEnrolledCredits: result.currentEnrolledCredits,
             },
+        });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
+export const switchPracticeGroup = async (req: Request, res: Response) => {
+    try {
+        const studentId = (req as any).user.studentId;
+        if (!studentId) {
+            return res.status(403).json({
+                statusCode: 403,
+                errorCode: "FORBIDDEN",
+                message: "Chỉ sinh viên mới được phép đổi nhóm thực hành",
+            });
+        }
+
+        const result = validation.switchPracticeGroupSchema.safeParse(req.body);
+        if (!result.success) {
+            return res.status(400).json({
+                statusCode: 400,
+                errorCode: "VALIDATION_ERROR",
+                message: "Mã nhóm thực hành không hợp lệ",
+                errors: result.error.flatten(),
+            });
+        }
+
+        const classId = req.params.classId as string;
+        const data = await registrationService.switchPracticeGroup(
+            studentId,
+            classId,
+            result.data.practiceGroupId
+        );
+        return res.status(200).json({
+            message: `Đã chuyển sang ${data.practiceGroupName} của lớp ${data.classCode}`,
+            data,
         });
     } catch (error) {
         return handleControllerError(res, error);
@@ -146,7 +199,12 @@ export const manualOverrideEnroll = async (req: Request, res: Response) => {
             });
         }
 
-        const enrolled = await registrationService.enrollStudent(result.data.studentId, result.data.classId, true);
+        const enrolled = await registrationService.enrollStudent(
+            result.data.studentId,
+            result.data.classId,
+            true,
+            result.data.practiceGroupId
+        );
         return res.status(200).json({ message: "Ghi danh cưỡng chế thành công", data: enrolled });
     } catch (error) {
         return handleControllerError(res, error);

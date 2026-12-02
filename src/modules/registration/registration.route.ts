@@ -23,6 +23,7 @@ router.post("/manual-override", requireRole("ADMIN"), registrationController.man
 
 // Student Self-Enrollment
 router.post("/classes/:classId/enroll", requireRole("STUDENT"), registrationController.enrollStudent);
+router.patch("/classes/:classId/practice-group", requireRole("STUDENT"), registrationController.switchPracticeGroup);
 router.delete("/classes/:classId/unenroll", requireRole("STUDENT"), registrationController.unenrollStudent);
 
 export default router;

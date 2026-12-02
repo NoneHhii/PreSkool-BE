@@ -40,6 +40,8 @@ export const createCourseSchema = z.object({
     code: z.string().min(2),
     name: z.string().min(2),
     credits: z.number().int().min(1),
+    theoryCredits: z.number().int().min(0).optional(),
+    practiceCredits: z.number().int().min(0).optional(),
     description: z.string().optional(),
     departmentId: z.string().uuid().nullable().optional(),
     prerequisites: z.array(z.string().uuid()).optional(),
@@ -49,6 +51,8 @@ export const updateCourseSchema = z.object({
     code: z.string().min(2).optional(),
     name: z.string().min(2).optional(),
     credits: z.number().int().min(1).optional(),
+    theoryCredits: z.number().int().min(0).optional(),
+    practiceCredits: z.number().int().min(0).optional(),
     description: z.string().nullable().optional(),
     departmentId: z.string().uuid().nullable().optional(),
     prerequisites: z.array(z.string().uuid()).optional(),
@@ -135,6 +139,18 @@ export const createClassSchema = z.object({
     departmentId: z.string().uuid().optional(),
     academicYear: z.string().min(4),
     semester: z.number().int().min(1).max(3),
+    maxCapacity: z.number().int().min(10).optional(),
+    splitPracticeGroups: z.boolean().optional(),
+});
+
+export const configurePracticeGroupsSchema = z.object({
+    groups: z.array(z.object({
+        groupNumber: z.number().int().min(1).max(10),
+        code: z.string().min(1).optional(),
+        name: z.string().min(2).optional(),
+        maxCapacity: z.number().int().min(5).optional(),
+        teacherId: z.string().uuid().nullable().optional(),
+    })).min(1).optional(),
 });
 
 export const assignStudentsSchema = z.object({
@@ -146,6 +162,8 @@ export const addScheduleSchema = z.object({
     date: z.string(), // ISO date string
     shift: z.string().min(1),
     room: z.string().min(1),
+    sessionType: z.enum(["THEORY", "PRACTICE"]).optional(),
+    practiceGroupId: z.string().uuid().nullable().optional(),
 });
 
 export const markAttendanceSchema = z.object({
@@ -180,6 +198,8 @@ export const addBulkScheduleSchema = z.object({
     daysOfWeek: z.array(z.number().int().min(0).max(6)).min(1),
     shift: z.string().min(1),
     room: z.string().min(1),
+    sessionType: z.enum(["THEORY", "PRACTICE"]).optional(),
+    practiceGroupId: z.string().uuid().nullable().optional(),
 });
 
 export const upsertCurriculumSchema = z.object({

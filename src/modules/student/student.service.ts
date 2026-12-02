@@ -136,17 +136,25 @@ export const getStudentSchedule = async (
 ) => {
     const classWhere: any = {
         assignmentStatus: "APPROVED",
-        students: {
-            some: {
-                studentId,
-                registrationStatus: "ENROLLED",
-            },
-        },
     };
     if (query?.academicYear) classWhere.academicYear = query.academicYear;
     if (query?.semester !== undefined && !isNaN(query.semester)) classWhere.semester = query.semester;
 
-    const where: any = { class: classWhere };
+    const enrollments = await prisma.classStudent.findMany({
+        where: {
+            studentId,
+            registrationStatus: "ENROLLED",
+            class: classWhere,
+        },
+        select: { classId: true, practiceGroupId: true },
+    });
+
+    if (enrollments.length === 0) return [];
+    const enrolledGroupByClassId = new Map(enrollments.map((e) => [e.classId, e.practiceGroupId]));
+
+    const where: any = {
+        classId: { in: enrollments.map((e) => e.classId) },
+    };
     if (query?.startDate || query?.endDate) {
         where.date = {
             ...(query.startDate ? { gte: new Date(query.startDate) } : {}),
@@ -157,6 +165,11 @@ export const getStudentSchedule = async (
     const schedules = await prisma.schedule.findMany({
         where,
         include: {
+            practiceGroup: {
+                include: {
+                    teacher: { include: { user: { include: { profile: true } } } },
+                },
+            },
             class: {
                 include: {
                     course: true,
@@ -168,27 +181,43 @@ export const getStudentSchedule = async (
         orderBy: { date: "asc" },
     });
 
-    return schedules.map((s) => ({
-        ...s,
-        classInfo: {
-            id: s.class.id,
-            code: s.class.code,
-            academicYear: s.class.academicYear,
-            semester: s.class.semester,
-            course: {
-                id: s.class.course.id,
-                code: s.class.course.code,
-                name: s.class.course.name,
-                credits: s.class.course.credits,
-            },
-            teacher: s.class.teacher
+    const visibleSchedules = schedules.filter(
+        (s) => !s.practiceGroupId || s.practiceGroupId === enrolledGroupByClassId.get(s.classId)
+    );
+
+    return visibleSchedules.map((s) => {
+        const sessionTeacher = s.practiceGroup?.teacher || s.class.teacher;
+        return {
+            ...s,
+            sessionType: s.sessionType || (s.practiceGroupId ? "PRACTICE" : "THEORY"),
+            practiceGroup: s.practiceGroup
                 ? {
-                      id: s.class.teacher.id,
-                      fullName: s.class.teacher.user.profile?.fullName || s.class.teacher.teacherCode,
+                      id: s.practiceGroup.id,
+                      code: s.practiceGroup.code,
+                      name: s.practiceGroup.name,
+                      groupNumber: s.practiceGroup.groupNumber,
                   }
                 : null,
-        },
-        isOfficial: true,
-        scheduleLabel: "Chính thức",
-    }));
+            classInfo: {
+                id: s.class.id,
+                code: s.class.code,
+                academicYear: s.class.academicYear,
+                semester: s.class.semester,
+                course: {
+                    id: s.class.course.id,
+                    code: s.class.course.code,
+                    name: s.class.course.name,
+                    credits: s.class.course.credits,
+                },
+                teacher: sessionTeacher
+                    ? {
+                          id: sessionTeacher.id,
+                          fullName: sessionTeacher.user.profile?.fullName || sessionTeacher.teacherCode,
+                      }
+                    : null,
+            },
+            isOfficial: true,
+            scheduleLabel: "Chính thức",
+        };
+    });
 };

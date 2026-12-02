@@ -142,6 +142,52 @@ const checkTuitionDebtBlock = async (
     return { blocked: false, reason: null };
 };
 
+const DAY_NAMES = ["Chủ nhật", "Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7"];
+
+const buildSchedulePatterns = (
+    schedules: Array<{ date: Date; shift: string; room: string; type: string; sessionType?: string }>
+) => {
+    const patternMap = new Map<
+        string,
+        { dayOfWeek: number; shift: string; room: string; type: string; sessionType: string }
+    >();
+    for (const sc of schedules) {
+        const dow = sc.date.getDay();
+        const sessionType = sc.sessionType || "THEORY";
+        const key = `${dow}|${sc.shift}|${sc.room}|${sc.type}|${sessionType}`;
+        if (!patternMap.has(key)) {
+            patternMap.set(key, {
+                dayOfWeek: dow,
+                shift: sc.shift,
+                room: sc.room,
+                type: sc.type,
+                sessionType,
+            });
+        }
+    }
+    const patterns = Array.from(patternMap.values());
+    const summary =
+        patterns.length > 0
+            ? patterns.map((p) => `${DAY_NAMES[p.dayOfWeek]} (${p.shift}) - Phòng ${p.room}`).join("; ")
+            : "Chưa xếp lịch";
+    return { patterns, summary };
+};
+
+const findFirstScheduleConflict = (
+    schedules: Array<{ date: Date; shift: string }>,
+    busySlots: Map<string, string>
+): string | null => {
+    for (const sc of schedules) {
+        const dateKey = sc.date.toISOString().split("T")[0];
+        const slotKey = `${dateKey}|${sc.shift}`;
+        const conflictCode = busySlots.get(slotKey);
+        if (conflictCode) {
+            return `Trùng lịch học với lớp ${conflictCode} (${dateKey} - ${sc.shift}).`;
+        }
+    }
+    return null;
+};
+
 export const getAvailableClasses = async (
     user: { role: string; studentId?: string },
     query: { academicYear?: string; semester?: number; search?: string; courseId?: string }
@@ -185,6 +231,25 @@ export const getAvailableClasses = async (
                     user: { include: { profile: true } },
                 },
             },
+            practiceGroups: {
+                orderBy: { groupNumber: "asc" },
+                include: {
+                    teacher: {
+                        include: {
+                            user: { include: { profile: true } },
+                        },
+                    },
+                    schedules: {
+                        where: { status: { not: "SUSPENDED" } },
+                        orderBy: { date: "asc" },
+                    },
+                    _count: {
+                        select: {
+                            students: { where: { registrationStatus: "ENROLLED" } },
+                        },
+                    },
+                },
+            },
             schedules: {
                 where: { status: { not: "SUSPENDED" } },
                 orderBy: { date: "asc" },
@@ -201,6 +266,7 @@ export const getAvailableClasses = async (
     let currentEnrolledCredits = 0;
     const enrolledClassIds = new Set<string>();
     const enrolledCourseIds = new Set<string>();
+    const enrolledGroupByClassId = new Map<string, string | null>();
     const busySlots = new Map<string, string>(); // "YYYY-MM-DD|shift" -> class.code
     let debtStatus = { blocked: false, reason: null as string | null };
 
@@ -229,73 +295,128 @@ export const getAvailableClasses = async (
         for (const enr of myEnrollments) {
             enrolledClassIds.add(enr.classId);
             enrolledCourseIds.add(enr.class.courseId);
+            enrolledGroupByClassId.set(enr.classId, enr.practiceGroupId);
             currentEnrolledCredits += enr.class.course.credits;
             for (const sc of enr.class.schedules) {
-                busySlots.set(`${sc.date.toISOString().split("T")[0]}|${sc.shift}`, enr.class.code);
+                if (!sc.practiceGroupId || sc.practiceGroupId === enr.practiceGroupId) {
+                    busySlots.set(`${sc.date.toISOString().split("T")[0]}|${sc.shift}`, enr.class.code);
+                }
             }
         }
     }
 
     const periodIsOpen = activePeriod ? computePeriodStatus(activePeriod) === "OPEN" : false;
-    const dayNames = ["Chủ nhật", "Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7"];
 
     const formattedClasses = classes.map((cls) => {
         const enrolledCount = cls._count.students;
         const isEnrolled = enrolledClassIds.has(cls.id);
+        const myPracticeGroupId = enrolledGroupByClassId.get(cls.id) ?? null;
 
-        // Deduplicate recurring weekly patterns (dayOfWeek + shift + room + type)
-        const patternMap = new Map<string, { dayOfWeek: number; shift: string; room: string; type: string }>();
-        for (const sc of cls.schedules) {
-            const dow = sc.date.getDay();
-            const key = `${dow}|${sc.shift}|${sc.room}|${sc.type}`;
-            if (!patternMap.has(key)) {
-                patternMap.set(key, {
-                    dayOfWeek: dow,
-                    shift: sc.shift,
-                    room: sc.room,
-                    type: sc.type,
-                });
-            }
-        }
-        const schedulePatterns = Array.from(patternMap.values());
-        const scheduleSummary =
-            schedulePatterns.length > 0
-                ? schedulePatterns
-                      .map((p) => `${dayNames[p.dayOfWeek]} (${p.shift}) - Phòng ${p.room}`)
-                      .join("; ")
-                : "Chưa xếp lịch";
+        const theorySchedules = cls.schedules.filter((sc) => !sc.practiceGroupId);
+        const { patterns: theoryPatterns, summary: theoryScheduleSummary } = buildSchedulePatterns(theorySchedules);
 
-        let canEnroll = true;
-        let disabledReason: string | null = null;
-
+        let baseDisabledReason: string | null = null;
         if (!isEnrolled && user.role === "STUDENT") {
             if (!periodIsOpen) {
-                canEnroll = false;
-                disabledReason = "Chưa mở hoặc đã đóng đợt đăng ký học phần.";
+                baseDisabledReason = "Chưa mở hoặc đã đóng đợt đăng ký học phần.";
             } else if (debtStatus.blocked) {
-                canEnroll = false;
-                disabledReason = debtStatus.reason;
+                baseDisabledReason = debtStatus.reason;
             } else if (enrolledCourseIds.has(cls.courseId)) {
-                canEnroll = false;
-                disabledReason = `Bạn đã đăng ký một lớp khác của môn ${cls.course.name} trong kỳ này.`;
+                baseDisabledReason = `Bạn đã đăng ký một lớp khác của môn ${cls.course.name} trong kỳ này.`;
             } else if (enrolledCount >= cls.maxCapacity) {
-                canEnroll = false;
-                disabledReason = `Lớp học phần ${cls.code} đã đủ sĩ số (${enrolledCount}/${cls.maxCapacity}).`;
+                baseDisabledReason = `Lớp học phần ${cls.code} đã đủ sĩ số (${enrolledCount}/${cls.maxCapacity}).`;
             } else if (activePeriod && currentEnrolledCredits + cls.course.credits > activePeriod.maxCredits) {
-                canEnroll = false;
-                disabledReason = `Vượt quá số tín chỉ tối đa (${activePeriod.maxCredits} tín chỉ).`;
+                baseDisabledReason = `Vượt quá số tín chỉ tối đa (${activePeriod.maxCredits} tín chỉ).`;
             } else {
-                for (const sc of cls.schedules) {
-                    const slotKey = `${sc.date.toISOString().split("T")[0]}|${sc.shift}`;
-                    const conflictCode = busySlots.get(slotKey);
-                    if (conflictCode) {
-                        canEnroll = false;
-                        disabledReason = `Trùng lịch học với lớp ${conflictCode} (${sc.date.toISOString().split("T")[0]} - ${sc.shift}).`;
-                        break;
+                baseDisabledReason = findFirstScheduleConflict(theorySchedules, busySlots);
+            }
+        }
+
+        const practiceGroups = cls.practiceGroups.map((pg) => {
+            const pgEnrolledCount = pg._count.students;
+            const { patterns: pgPatterns, summary: pgScheduleSummary } = buildSchedulePatterns(pg.schedules);
+            let pgCanEnroll = true;
+            let pgDisabledReason: string | null = null;
+
+            if (isEnrolled) {
+                if (myPracticeGroupId === pg.id) {
+                    pgCanEnroll = false;
+                    pgDisabledReason = "Nhóm thực hành bạn đang theo học.";
+                } else if (!periodIsOpen) {
+                    pgCanEnroll = false;
+                    pgDisabledReason = "Đã đóng đợt đăng ký, không thể đổi nhóm.";
+                } else if (pgEnrolledCount >= pg.maxCapacity) {
+                    pgCanEnroll = false;
+                    pgDisabledReason = `${pg.name} đã đủ sĩ số (${pgEnrolledCount}/${pg.maxCapacity}).`;
+                } else {
+                    const conflict = findFirstScheduleConflict(pg.schedules, busySlots);
+                    if (conflict) {
+                        pgCanEnroll = false;
+                        pgDisabledReason = conflict;
+                    }
+                }
+            } else if (user.role === "STUDENT") {
+                if (baseDisabledReason) {
+                    pgCanEnroll = false;
+                    pgDisabledReason = baseDisabledReason;
+                } else if (pgEnrolledCount >= pg.maxCapacity) {
+                    pgCanEnroll = false;
+                    pgDisabledReason = `${pg.name} đã đủ sĩ số (${pgEnrolledCount}/${pg.maxCapacity}).`;
+                } else {
+                    const conflict = findFirstScheduleConflict(pg.schedules, busySlots);
+                    if (conflict) {
+                        pgCanEnroll = false;
+                        pgDisabledReason = conflict;
                     }
                 }
             }
+
+            return {
+                id: pg.id,
+                groupNumber: pg.groupNumber,
+                code: pg.code,
+                name: pg.name,
+                enrolledCount: pgEnrolledCount,
+                maxCapacity: pg.maxCapacity,
+                isMyGroup: myPracticeGroupId === pg.id,
+                teacher: pg.teacher
+                    ? {
+                          id: pg.teacher.id,
+                          fullName: pg.teacher.user.profile?.fullName || pg.teacher.teacherCode,
+                      }
+                    : cls.teacher
+                    ? {
+                          id: cls.teacher.id,
+                          fullName: cls.teacher.user.profile?.fullName || cls.teacher.teacherCode,
+                      }
+                    : null,
+                scheduleSummary: pgScheduleSummary,
+                schedules: pgPatterns,
+                canEnroll: pgCanEnroll,
+                disabledReason: pgDisabledReason,
+            };
+        });
+
+        let canEnroll = true;
+        let disabledReason: string | null = baseDisabledReason;
+
+        if (!isEnrolled && user.role === "STUDENT") {
+            if (baseDisabledReason) {
+                canEnroll = false;
+            } else if (practiceGroups.length > 0 && !practiceGroups.some((pg) => pg.canEnroll)) {
+                canEnroll = false;
+                disabledReason =
+                    practiceGroups.find((pg) => pg.disabledReason)?.disabledReason ||
+                    "Tất cả nhóm thực hành của lớp đều đã đầy hoặc trùng lịch.";
+            }
         }
+
+        const combinedScheduleSummary =
+            practiceGroups.length > 0
+                ? `LT: ${theoryScheduleSummary} | ${practiceGroups
+                      .map((pg) => `${pg.code}: ${pg.scheduleSummary}`)
+                      .join(" | ")}`
+                : theoryScheduleSummary;
 
         return {
             id: cls.id,
@@ -307,6 +428,8 @@ export const getAvailableClasses = async (
                 code: cls.course.code,
                 name: cls.course.name,
                 credits: cls.course.credits,
+                theoryCredits: cls.course.theoryCredits,
+                practiceCredits: cls.course.practiceCredits,
             },
             teacher: cls.teacher
                 ? {
@@ -317,8 +440,12 @@ export const getAvailableClasses = async (
             enrolledCount,
             maxCapacity: cls.maxCapacity,
             isEnrolled,
-            scheduleSummary,
-            schedules: schedulePatterns,
+            requiresPracticeGroup: practiceGroups.length > 0,
+            myPracticeGroupId,
+            theoryScheduleSummary,
+            scheduleSummary: combinedScheduleSummary,
+            schedules: theoryPatterns,
+            practiceGroups,
             canEnroll,
             disabledReason,
         };
@@ -356,6 +483,7 @@ export const autoEnrollBatch = async (homeroomClassId: string, classIds: string[
 
     const classes = await prisma.class.findMany({
         where: { id: { in: classIds } },
+        include: { practiceGroups: { orderBy: { groupNumber: "asc" } } },
     });
     const classMap = new Map(classes.map((c) => [c.id, c]));
 
@@ -367,7 +495,8 @@ export const autoEnrollBatch = async (homeroomClassId: string, classIds: string[
             const cls = classMap.get(classId);
             if (!cls) continue;
 
-            for (const student of students) {
+            for (let idx = 0; idx < students.length; idx++) {
+                const student = students[idx];
                 const existing = await tx.classStudent.findUnique({
                     where: { classId_studentId: { classId, studentId: student.id } },
                 });
@@ -381,15 +510,22 @@ export const autoEnrollBatch = async (homeroomClassId: string, classIds: string[
                     continue;
                 }
 
+                const assignedGroupId =
+                    cls.practiceGroups.length > 0
+                        ? cls.practiceGroups[idx % cls.practiceGroups.length].id
+                        : null;
+
                 await tx.classStudent.upsert({
                     where: { classId_studentId: { classId, studentId: student.id } },
                     update: {
                         registrationStatus: "ENROLLED",
+                        practiceGroupId: assignedGroupId,
                         isManualOverride: true,
                     },
                     create: {
                         classId,
                         studentId: student.id,
+                        practiceGroupId: assignedGroupId,
                         registrationStatus: "ENROLLED",
                         isManualOverride: true,
                     },
@@ -409,7 +545,8 @@ export const autoEnrollBatch = async (homeroomClassId: string, classIds: string[
 export const enrollStudent = async (
     studentId: string,
     classId: string,
-    isOverride: boolean = false
+    isOverride: boolean = false,
+    practiceGroupId?: string
 ) => {
     return prisma.$transaction(async (tx) => {
         // Lock class row to prevent concurrent over-enrollment race condition
@@ -419,6 +556,12 @@ export const enrollStudent = async (
             where: { id: classId },
             include: {
                 course: true,
+                practiceGroups: {
+                    orderBy: { groupNumber: "asc" },
+                    include: {
+                        _count: { select: { students: { where: { registrationStatus: "ENROLLED" } } } },
+                    },
+                },
                 schedules: { where: { status: { not: "SUSPENDED" } } },
                 _count: { select: { students: { where: { registrationStatus: "ENROLLED" } } } },
             },
@@ -447,6 +590,50 @@ export const enrollStudent = async (
         });
         if (existingSameClass && existingSameClass.registrationStatus === "ENROLLED") {
             throw new AppError(409, "ALREADY_ENROLLED_COURSE", `Bạn đã đăng ký lớp ${targetClass.code} rồi.`);
+        }
+
+        // Resolve Practice Group if this class is split into practice groups
+        let selectedGroup: (typeof targetClass.practiceGroups)[number] | null = null;
+        if (targetClass.practiceGroups.length > 0) {
+            if (practiceGroupId) {
+                selectedGroup = targetClass.practiceGroups.find((g) => g.id === practiceGroupId) || null;
+                if (!selectedGroup) {
+                    throw new AppError(
+                        400,
+                        "INVALID_PRACTICE_GROUP",
+                        "Nhóm thực hành không hợp lệ hoặc không thuộc lớp học phần này."
+                    );
+                }
+            } else if (isOverride) {
+                selectedGroup = [...targetClass.practiceGroups].sort(
+                    (a, b) => a._count.students - b._count.students
+                )[0];
+            } else {
+                throw new AppError(
+                    400,
+                    "PRACTICE_GROUP_REQUIRED",
+                    `Lớp ${targetClass.code} có ${targetClass.practiceGroups.length} nhóm thực hành. Vui lòng chọn Nhóm thực hành khi đăng ký.`
+                );
+            }
+
+            // Lock selected practice group to guard group capacity under concurrency
+            await tx.$queryRaw`SELECT id FROM "ClassPracticeGroup" WHERE id = ${selectedGroup.id} FOR UPDATE`;
+            const freshGroupCount = await tx.classStudent.count({
+                where: { practiceGroupId: selectedGroup.id, registrationStatus: "ENROLLED" },
+            });
+            if (!isOverride && freshGroupCount >= selectedGroup.maxCapacity) {
+                throw new AppError(
+                    409,
+                    "PRACTICE_GROUP_FULL",
+                    `${selectedGroup.name} của lớp ${targetClass.code} đã đủ sĩ số (${freshGroupCount}/${selectedGroup.maxCapacity}).`
+                );
+            }
+        } else if (practiceGroupId) {
+            throw new AppError(
+                400,
+                "INVALID_PRACTICE_GROUP",
+                `Lớp học phần ${targetClass.code} không chia nhóm thực hành.`
+            );
         }
 
         let currentCredits = 0;
@@ -519,9 +706,16 @@ export const enrollStudent = async (
                 );
             }
 
+            const targetRelevantSchedules = targetClass.schedules.filter(
+                (sc) => !sc.practiceGroupId || sc.practiceGroupId === selectedGroup?.id
+            );
+
             for (const enrolled of currentEnrolled) {
-                for (const existingSchedule of enrolled.class.schedules) {
-                    for (const newSchedule of targetClass.schedules) {
+                const enrolledRelevantSchedules = enrolled.class.schedules.filter(
+                    (sc) => !sc.practiceGroupId || sc.practiceGroupId === enrolled.practiceGroupId
+                );
+                for (const existingSchedule of enrolledRelevantSchedules) {
+                    for (const newSchedule of targetRelevantSchedules) {
                         if (
                             existingSchedule.date.getTime() === newSchedule.date.getTime() &&
                             existingSchedule.shift === newSchedule.shift
@@ -554,12 +748,14 @@ export const enrollStudent = async (
             where: { classId_studentId: { classId, studentId } },
             update: {
                 registrationStatus: "ENROLLED",
+                practiceGroupId: selectedGroup?.id ?? null,
                 isManualOverride: isOverride,
                 enrolledAt: new Date(),
             },
             create: {
                 classId,
                 studentId,
+                practiceGroupId: selectedGroup?.id ?? null,
                 registrationStatus: "ENROLLED",
                 isManualOverride: isOverride,
             },
@@ -568,9 +764,112 @@ export const enrollStudent = async (
         return {
             classId,
             classCode: targetClass.code,
+            practiceGroupId: selectedGroup?.id ?? null,
+            practiceGroupCode: selectedGroup?.code ?? null,
             enrolledCount: targetClass._count.students + 1,
             currentEnrolledCredits: currentCredits + targetClass.course.credits,
             enrollment,
+        };
+    });
+};
+
+export const switchPracticeGroup = async (
+    studentId: string,
+    classId: string,
+    targetPracticeGroupId: string
+) => {
+    return prisma.$transaction(async (tx) => {
+        const enrollment = await tx.classStudent.findUnique({
+            where: { classId_studentId: { classId, studentId } },
+            include: { class: true },
+        });
+        if (!enrollment || enrollment.registrationStatus !== "ENROLLED") {
+            throw new AppError(400, "NOT_ENROLLED", "Bạn chưa đăng ký lớp học phần này.");
+        }
+
+        const activePeriod = await getActiveRegistrationPeriod(
+            enrollment.class.academicYear,
+            enrollment.class.semester
+        );
+        if (!activePeriod) {
+            throw new AppError(
+                400,
+                "PERIOD_CLOSED",
+                "Đợt đăng ký học phần đã đóng, không thể đổi nhóm thực hành."
+            );
+        }
+
+        const targetGroup = await tx.classPracticeGroup.findUnique({
+            where: { id: targetPracticeGroupId },
+            include: { schedules: { where: { status: { not: "SUSPENDED" } } } },
+        });
+        if (!targetGroup || targetGroup.classId !== classId) {
+            throw new AppError(
+                400,
+                "INVALID_PRACTICE_GROUP",
+                "Nhóm thực hành không hợp lệ hoặc không thuộc lớp học phần này."
+            );
+        }
+
+        if (enrollment.practiceGroupId === targetGroup.id) {
+            throw new AppError(409, "SAME_PRACTICE_GROUP", `Bạn đang ở ${targetGroup.name} rồi.`);
+        }
+
+        await tx.$queryRaw`SELECT id FROM "ClassPracticeGroup" WHERE id = ${targetGroup.id} FOR UPDATE`;
+        const freshCount = await tx.classStudent.count({
+            where: { practiceGroupId: targetGroup.id, registrationStatus: "ENROLLED" },
+        });
+        if (freshCount >= targetGroup.maxCapacity) {
+            throw new AppError(
+                409,
+                "PRACTICE_GROUP_FULL",
+                `${targetGroup.name} đã đủ sĩ số (${freshCount}/${targetGroup.maxCapacity}).`
+            );
+        }
+
+        const otherEnrollments = await tx.classStudent.findMany({
+            where: {
+                studentId,
+                registrationStatus: "ENROLLED",
+                class: {
+                    academicYear: enrollment.class.academicYear,
+                    semester: enrollment.class.semester,
+                },
+            },
+            include: {
+                class: {
+                    include: { schedules: { where: { status: { not: "SUSPENDED" } } } },
+                },
+            },
+        });
+
+        const busySlots = new Map<string, string>();
+        for (const enr of otherEnrollments) {
+            for (const sc of enr.class.schedules) {
+                if (enr.classId === classId && sc.practiceGroupId) continue;
+                if (!sc.practiceGroupId || sc.practiceGroupId === enr.practiceGroupId) {
+                    busySlots.set(`${sc.date.toISOString().split("T")[0]}|${sc.shift}`, enr.class.code);
+                }
+            }
+        }
+
+        const conflict = findFirstScheduleConflict(targetGroup.schedules, busySlots);
+        if (conflict) {
+            throw new AppError(409, "SCHEDULE_CONFLICT", conflict);
+        }
+
+        await tx.classStudent.update({
+            where: { id: enrollment.id },
+            data: { practiceGroupId: targetGroup.id },
+        });
+
+        return {
+            classId,
+            classCode: enrollment.class.code,
+            practiceGroupId: targetGroup.id,
+            practiceGroupCode: targetGroup.code,
+            practiceGroupName: targetGroup.name,
+            enrolledCount: freshCount + 1,
         };
     });
 };
@@ -612,7 +911,7 @@ export const unenrollStudent = async (
 
     await prisma.classStudent.update({
         where: { id: enrollment.id },
-        data: { registrationStatus: "WITHDRAWN" },
+        data: { registrationStatus: "WITHDRAWN", practiceGroupId: null },
     });
 
     const [enrolledCount, remainingEnrollments] = await Promise.all([

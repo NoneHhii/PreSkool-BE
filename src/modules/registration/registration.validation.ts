@@ -23,5 +23,14 @@ export const autoEnrollBatchSchema = z.object({
 export const enrollManualOverrideSchema = z.object({
     studentId: z.string().uuid(),
     classId: z.string().uuid(),
+    practiceGroupId: z.string().uuid().optional(),
     reason: z.string().optional(),
+});
+
+export const enrollClassBodySchema = z.object({
+    practiceGroupId: z.string().uuid("Mã nhóm thực hành không hợp lệ").optional(),
+});
+
+export const switchPracticeGroupSchema = z.object({
+    practiceGroupId: z.string().uuid("Vui lòng chọn nhóm thực hành hợp lệ"),
 });

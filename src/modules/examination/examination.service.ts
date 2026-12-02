@@ -29,26 +29,49 @@ const convertScoreToGradeScale = (totalScore: number) => {
 };
 
 const getClassAbsenceRates = async (classId: string) => {
-    const schedules = await prisma.schedule.findMany({
-        where: { classId, status: { in: ["ACTIVE", "MAKEUP"] } },
-        select: { id: true },
-    });
-    const totalSessions = schedules.length;
-    if (totalSessions === 0) return new Map<string, number>();
+    const [schedules, enrollments] = await Promise.all([
+        prisma.schedule.findMany({
+            where: { classId, status: { in: ["ACTIVE", "MAKEUP"] } },
+            select: { id: true, practiceGroupId: true },
+        }),
+        prisma.classStudent.findMany({
+            where: { classId, registrationStatus: "ENROLLED" },
+            select: { studentId: true, practiceGroupId: true },
+        }),
+    ]);
+    if (schedules.length === 0) return new Map<string, number>();
 
-    const absences = await prisma.attendance.groupBy({
-        by: ["studentId"],
+    const absences = await prisma.attendance.findMany({
         where: {
             scheduleId: { in: schedules.map((s) => s.id) },
             status: { in: ["ABSENT", "EXCUSED"] },
         },
-        _count: { status: true },
+        select: { studentId: true, scheduleId: true },
     });
 
-    const rateMap = new Map<string, number>();
+    const absByStudent = new Map<string, Set<string>>();
     for (const a of absences) {
-        const rate = Math.round(((a._count.status / totalSessions) * 100) * 10) / 10;
-        rateMap.set(a.studentId, rate);
+        const set = absByStudent.get(a.studentId) || new Set<string>();
+        set.add(a.scheduleId);
+        absByStudent.set(a.studentId, set);
+    }
+
+    const rateMap = new Map<string, number>();
+    for (const enr of enrollments) {
+        const applicableSchedules = schedules.filter(
+            (s) => !s.practiceGroupId || s.practiceGroupId === enr.practiceGroupId
+        );
+        const totalSessions = applicableSchedules.length;
+        if (totalSessions === 0) {
+            rateMap.set(enr.studentId, 0);
+            continue;
+        }
+        const stuAbsSet = absByStudent.get(enr.studentId);
+        const absCount = stuAbsSet
+            ? applicableSchedules.filter((s) => stuAbsSet.has(s.id)).length
+            : 0;
+        const rate = Math.round(((absCount / totalSessions) * 100) * 10) / 10;
+        rateMap.set(enr.studentId, rate);
     }
     return rateMap;
 };

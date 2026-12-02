@@ -239,11 +239,15 @@ export async function runAcademicGenerator() {
   const courseByCode = new Map<string, { id: string; code: string; credits: number; departmentId: string | null }>();
   for (const c of masterData.courses) {
     const dept = deptByCode.get(c.departmentCode);
+    const theoryCredits = c.credits >= 4 ? 2 : c.credits >= 3 ? 2 : 1;
+    const practiceCredits = Math.max(1, c.credits - theoryCredits);
     const upserted = await prisma.course.upsert({
       where: { code: c.code },
       update: {
         name: c.name,
         credits: c.credits,
+        theoryCredits,
+        practiceCredits,
         description: c.description,
         ...(dept ? { departmentId: dept.id } : {}),
       },
@@ -251,6 +255,8 @@ export async function runAcademicGenerator() {
         code: c.code,
         name: c.name,
         credits: c.credits,
+        theoryCredits,
+        practiceCredits,
         description: c.description,
         departmentId: dept?.id ?? null,
       },
@@ -514,7 +520,7 @@ export async function runAcademicGenerator() {
   // ---------------------------------------------------------------------------
   const student26122008 = await prisma.student.findUnique({
     where: { studentCode: "26122008" },
-    include: { classes: { select: { classId: true } } },
+    include: { classes: { select: { classId: true, practiceGroupId: true } } },
   });
   const priorityClassIds = new Set(
     student26122008?.classes.map((e) => e.classId) ?? []
@@ -666,6 +672,214 @@ export async function runAcademicGenerator() {
     electivesCreated++;
   }
 
+  // ---------------------------------------------------------------------------
+  // LAYER 4b: Practice Groups (Mỗi lớp mở đăng ký có 2 nhóm thực hành TH1 & TH2)
+  // ---------------------------------------------------------------------------
+  const rawApprovedHk1Classes = await prisma.class.findMany({
+    where: { academicYear: "2026-2027", semester: 1, assignmentStatus: "APPROVED" },
+    include: {
+      practiceGroups: { orderBy: { groupNumber: "asc" } },
+      schedules: { where: { status: "ACTIVE" } },
+      students: { where: { registrationStatus: "ENROLLED" }, orderBy: { enrolledAt: "asc" } },
+    },
+    orderBy: { code: "asc" },
+  });
+
+  // Process priority student's classes FIRST, normal classes SECOND, and *_OPEN1 electives LAST
+  const approvedHk1Classes = [...rawApprovedHk1Classes].sort((a, b) => {
+    const rank = (cls: (typeof rawApprovedHk1Classes)[number]) =>
+      priorityClassIds.has(cls.id) ? 0 : cls.code.endsWith("_OPEN1") ? 2 : 1;
+    return rank(a) - rank(b);
+  });
+
+  const practiceGroupsToCreate: Array<{
+    classId: string;
+    groupNumber: number;
+    code: string;
+    name: string;
+    maxCapacity: number;
+    teacherId: string | null;
+  }> = [];
+
+  for (const cls of approvedHk1Classes) {
+    const existingNumbers = new Set(cls.practiceGroups.map((pg) => pg.groupNumber));
+    const groupCap = Math.max(15, Math.ceil(cls.maxCapacity / 2));
+    for (const num of [1, 2]) {
+      if (!existingNumbers.has(num)) {
+        practiceGroupsToCreate.push({
+          classId: cls.id,
+          groupNumber: num,
+          code: `TH${num}`,
+          name: `Nhóm thực hành ${num}`,
+          maxCapacity: groupCap,
+          teacherId: cls.teacherId,
+        });
+      }
+    }
+  }
+
+  let practiceGroupsCreated = 0;
+  if (practiceGroupsToCreate.length > 0) {
+    const pgRes = await prisma.classPracticeGroup.createMany({
+      data: practiceGroupsToCreate,
+      skipDuplicates: true,
+    });
+    practiceGroupsCreated = pgRes.count;
+  }
+
+  // Reload all practice groups & existing practice schedules
+  const allGroups = await prisma.classPracticeGroup.findMany({
+    where: { classId: { in: approvedHk1Classes.map((c) => c.id) } },
+    include: { schedules: { select: { id: true }, take: 1 } },
+    orderBy: [{ classId: "asc" }, { groupNumber: "asc" }],
+  });
+  const groupsByClassId = new Map<string, typeof allGroups>();
+  for (const pg of allGroups) {
+    const arr = groupsByClassId.get(pg.classId) || [];
+    arr.push(pg);
+    groupsByClassId.set(pg.classId, arr);
+  }
+
+  // Track student 26122008's busy slots so their TH1 & open-elective sessions never conflict
+  const priorityBusySlotKeys = new Set<string>();
+  const priorityGroupByClassId = new Map(
+    student26122008?.classes.map((e) => [e.classId, e.practiceGroupId]) ?? []
+  );
+  for (const cls of approvedHk1Classes) {
+    if (priorityClassIds.has(cls.id)) {
+      const myPgId = priorityGroupByClassId.get(cls.id);
+      for (const sc of cls.schedules) {
+        if (!sc.practiceGroupId || sc.practiceGroupId === myPgId) {
+          priorityBusySlotKeys.add(`${sc.date.getUTCDay()}|${sc.shift}`);
+        }
+      }
+    }
+  }
+
+  const PRACTICE_SLOT_POOL = [
+    { dow: 2, shift: "Chiều (Ca 3: 13:00 - 15:00)", room: "Lab CNTT 01" },
+    { dow: 4, shift: "Chiều (Ca 3: 13:00 - 15:00)", room: "Lab CNTT 02" },
+    { dow: 5, shift: "Chiều (Ca 4: 15:15 - 17:15)", room: "Phòng máy PM01" },
+    { dow: 6, shift: "Sáng (Ca 2: 09:45 - 11:45)", room: "Phòng máy PM02" },
+    { dow: 3, shift: "Tối (Ca 5: 17:45 - 20:15)", room: "Lab CNTT 01" },
+    { dow: 1, shift: "Chiều (Ca 4: 15:15 - 17:15)", room: "Lab CNTT 02" },
+    { dow: 4, shift: "Tối (Ca 5: 17:45 - 20:15)", room: "Phòng máy PM01" },
+    { dow: 2, shift: "Sáng (Ca 2: 09:45 - 11:45)", room: "Phòng máy PM02" },
+    { dow: 5, shift: "Sáng (Ca 2: 09:45 - 11:45)", room: "Lab CNTT 01" },
+    { dow: 6, shift: "Sáng (Ca 1: 07:30 - 09:30)", room: "Phòng máy PM03" },
+    { dow: 3, shift: "Chiều (Ca 3: 13:00 - 15:00)", room: "Lab CNTT 02" },
+    { dow: 1, shift: "Tối (Ca 5: 17:45 - 20:15)", room: "Phòng máy PM01" },
+    { dow: 6, shift: "Chiều (Ca 3: 12:30 - 15:00)", room: "Lab CNTT 01" },
+    { dow: 6, shift: "Chiều (Ca 4: 15:10 - 17:40)", room: "Lab CNTT 02" },
+    { dow: 0, shift: "Sáng (Ca 1: 07:30 - 09:30)", room: "Phòng máy PM01" },
+    { dow: 0, shift: "Chiều (Ca 3: 13:00 - 15:00)", room: "Phòng máy PM02" },
+  ];
+
+  const practiceSchedulesToInsert: Array<{
+    classId: string;
+    practiceGroupId: string;
+    sessionType: string;
+    date: Date;
+    shift: string;
+    room: string;
+    type: string;
+    status: string;
+  }> = [];
+
+  for (let cIdx = 0; cIdx < approvedHk1Classes.length; cIdx++) {
+    const cls = approvedHk1Classes[cIdx];
+    const groups = groupsByClassId.get(cls.id) || [];
+    if (groups.length === 0) continue;
+
+    const classTheoryKeys = new Set(
+      cls.schedules
+        .filter((s) => !s.practiceGroupId)
+        .map((s) => `${s.date.getUTCDay()}|${s.shift}`)
+    );
+
+    const needsScheduleGroups = groups.filter((g) => g.schedules.length === 0);
+    if (needsScheduleGroups.length === 0) continue;
+
+    const isPriorityCls = priorityClassIds.has(cls.id);
+    const isElectiveOpen = cls.code.endsWith("_OPEN1");
+    const chosenKeysInClass = new Set<string>(classTheoryKeys);
+
+    for (const pg of needsScheduleGroups) {
+      let chosen = PRACTICE_SLOT_POOL.find((slot) => {
+        const key = `${slot.dow}|${slot.shift}`;
+        if (chosenKeysInClass.has(key)) return false;
+        if (isPriorityCls && pg.groupNumber === 1) {
+          return !priorityBusySlotKeys.has(key);
+        }
+        if (isElectiveOpen) {
+          return !priorityBusySlotKeys.has(key);
+        }
+        return true;
+      });
+
+      if (!chosen) {
+        chosen =
+          PRACTICE_SLOT_POOL[(cIdx + pg.groupNumber) % PRACTICE_SLOT_POOL.length];
+      }
+
+      const key = `${chosen.dow}|${chosen.shift}`;
+      chosenKeysInClass.add(key);
+      if (isPriorityCls && pg.groupNumber === 1) {
+        priorityBusySlotKeys.add(key);
+      }
+
+      const dates = buildWeeklyDates("2026-10-12", "2026-12-20", chosen.dow);
+      for (const d of dates) {
+        practiceSchedulesToInsert.push({
+          classId: cls.id,
+          practiceGroupId: pg.id,
+          sessionType: "PRACTICE",
+          date: d,
+          shift: chosen.shift,
+          room: `${chosen.room}`,
+          type: "OFFLINE",
+          status: "ACTIVE",
+        });
+      }
+    }
+  }
+
+  for (let i = 0; i < practiceSchedulesToInsert.length; i += 1000) {
+    await prisma.schedule.createMany({
+      data: practiceSchedulesToInsert.slice(i, i + 1000),
+    });
+  }
+
+  // Assign existing enrolled students (without practiceGroupId yet) evenly across TH1 & TH2
+  const groupAssignments = new Map<string, string[]>(); // practiceGroupId -> classStudentId[]
+  for (const cls of approvedHk1Classes) {
+    const groups = groupsByClassId.get(cls.id) || [];
+    if (groups.length < 2) continue;
+    const unassignedEnrollments = cls.students.filter((st) => !st.practiceGroupId);
+    for (let sIdx = 0; sIdx < unassignedEnrollments.length; sIdx++) {
+      const enr = unassignedEnrollments[sIdx];
+      const targetGroup =
+        student26122008 && enr.studentId === student26122008.id
+          ? groups[0]
+          : groups[sIdx % groups.length];
+      const list = groupAssignments.get(targetGroup.id) || [];
+      list.push(enr.id);
+      groupAssignments.set(targetGroup.id, list);
+    }
+  }
+
+  const assignmentEntries = Array.from(groupAssignments.entries());
+  for (let i = 0; i < assignmentEntries.length; i += 20) {
+    await Promise.all(
+      assignmentEntries.slice(i, i + 20).map(([pgId, rowIds]) =>
+        prisma.classStudent.updateMany({
+          where: { id: { in: rowIds } },
+          data: { practiceGroupId: pgId },
+        })
+      )
+    );
+  }
+
   // RegistrationPeriod setup (ensure OPEN period for 2026-2027 HK1 + UPCOMING for HK2)
   const existingPeriods = await prisma.registrationPeriod.findMany({
     where: { academicYear: "2026-2027" },
@@ -713,7 +927,7 @@ export async function runAcademicGenerator() {
   }
 
   console.log(
-    `[LAYER 1-4 DONE] Faculties: ${facultyByCode.size}, Departments: ${deptByCode.size}, Courses: ${courseByCode.size}, CurriculumCourses added: ${curriculumCoursesInserted}, TuitionConfigs added: ${tuitionToInsert.length}, QuestionBanks added: ${qbToInsert.length}, Approved Classes total: ${approvedClassCount}, Open Electives created: ${electivesCreated}`
+    `[LAYER 1-4 DONE] Faculties: ${facultyByCode.size}, Departments: ${deptByCode.size}, Courses: ${courseByCode.size}, CurriculumCourses added: ${curriculumCoursesInserted}, TuitionConfigs added: ${tuitionToInsert.length}, QuestionBanks added: ${qbToInsert.length}, Approved Classes total: ${approvedClassCount}, Open Electives created: ${electivesCreated}, Practice Groups created: ${practiceGroupsCreated}, Practice Schedules created: ${practiceSchedulesToInsert.length}`
   );
 }
 

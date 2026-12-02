@@ -126,6 +126,9 @@ export async function runOperationalGenerator() {
       const sched = pastSchedules[sIdx];
       for (let stIdx = 0; stIdx < cls.students.length; stIdx++) {
         const enr = cls.students[stIdx];
+        if (sched.practiceGroupId && enr.practiceGroupId !== sched.practiceGroupId) {
+          continue;
+        }
         const isPriority = enr.studentId === priorityStudentId;
 
         let status: AttendanceStatus = "PRESENT";

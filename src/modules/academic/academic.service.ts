@@ -310,6 +310,13 @@ export const getClasses = async () => {
             approvedBy: {
                 include: { user: { include: { profile: true } } }
             },
+            practiceGroups: {
+                orderBy: { groupNumber: "asc" },
+                include: {
+                    teacher: { include: { user: { include: { profile: true } } } },
+                    _count: { select: { students: { where: { registrationStatus: "ENROLLED" } } } }
+                }
+            },
             students: {
                 include: { student: { include: { user: { include: { profile: true } } } } }
             }
@@ -321,16 +328,91 @@ export const createClass = async (data: any) => {
     const course = await prisma.course.findUnique({ where: { id: data.courseId } });
     if (!course) throw new Error("Course not found");
 
-    const departmentId = data.departmentId ?? course.departmentId ?? null;
-    const assignmentStatus = data.teacherId ? "DRAFT" : "UNASSIGNED";
+    const { splitPracticeGroups = true, ...classData } = data;
+    const departmentId = classData.departmentId ?? course.departmentId ?? null;
+    const assignmentStatus = classData.teacherId ? "DRAFT" : "UNASSIGNED";
+    const maxCapacity = classData.maxCapacity ?? 60;
+    const groupCapacity = Math.max(10, Math.ceil(maxCapacity / 2));
 
     return prisma.class.create({
         data: {
-            ...data,
+            ...classData,
+            maxCapacity,
             departmentId,
             assignmentStatus,
+            ...(splitPracticeGroups
+                ? {
+                      practiceGroups: {
+                          create: [
+                              {
+                                  groupNumber: 1,
+                                  code: "TH1",
+                                  name: "Nhóm thực hành 1",
+                                  maxCapacity: groupCapacity,
+                                  teacherId: classData.teacherId ?? null,
+                              },
+                              {
+                                  groupNumber: 2,
+                                  code: "TH2",
+                                  name: "Nhóm thực hành 2",
+                                  maxCapacity: groupCapacity,
+                                  teacherId: classData.teacherId ?? null,
+                              },
+                          ],
+                      },
+                  }
+                : {}),
         },
-        include: { course: true, department: true }
+        include: {
+            course: true,
+            department: true,
+            practiceGroups: { orderBy: { groupNumber: "asc" } },
+        },
+    });
+};
+
+export const configurePracticeGroups = async (
+    classId: string,
+    groups?: Array<{ groupNumber: number; code?: string; name?: string; maxCapacity?: number; teacherId?: string | null }>
+) => {
+    const cls = await prisma.class.findUnique({ where: { id: classId } });
+    if (!cls) throw new AppError(404, "CLASS_NOT_FOUND", "Không tìm thấy lớp học phần.");
+
+    const defaultCap = Math.max(10, Math.ceil(cls.maxCapacity / 2));
+    const specs =
+        groups && groups.length > 0
+            ? groups
+            : [
+                  { groupNumber: 1, code: "TH1", name: "Nhóm thực hành 1", maxCapacity: defaultCap, teacherId: cls.teacherId },
+                  { groupNumber: 2, code: "TH2", name: "Nhóm thực hành 2", maxCapacity: defaultCap, teacherId: cls.teacherId },
+              ];
+
+    return prisma.$transaction(async (tx) => {
+        const result = [];
+        for (const spec of specs) {
+            const code = spec.code || `TH${spec.groupNumber}`;
+            const name = spec.name || `Nhóm thực hành ${spec.groupNumber}`;
+            const maxCapacity = spec.maxCapacity ?? defaultCap;
+            const upserted = await tx.classPracticeGroup.upsert({
+                where: { classId_groupNumber: { classId, groupNumber: spec.groupNumber } },
+                update: {
+                    code,
+                    name,
+                    maxCapacity,
+                    ...(spec.teacherId !== undefined ? { teacherId: spec.teacherId } : {}),
+                },
+                create: {
+                    classId,
+                    groupNumber: spec.groupNumber,
+                    code,
+                    name,
+                    maxCapacity,
+                    teacherId: spec.teacherId ?? cls.teacherId ?? null,
+                },
+            });
+            result.push(upserted);
+        }
+        return result;
     });
 };
 
@@ -366,112 +448,127 @@ export const assignStudentsToClass = async (classId: string, studentIds: string[
 
 // Schedule
 export const getSchedule = async (userId: string, role: string, includeTentative: boolean = false) => {
-    const mapSchedule = (s: any) => ({
-        ...s,
-        classInfo: {
-            id: s.class.id,
-            code: s.class.code,
-            academicYear: s.class.academicYear,
-            semester: s.class.semester,
-            course: {
-                id: s.class.course.id,
-                code: s.class.course.code,
-                name: s.class.course.name,
-                credits: s.class.course.credits,
-            },
-            teacher: s.class.teacher
+    const mapSchedule = (s: any) => {
+        const sessionTeacher = s.practiceGroup?.teacher || s.class.teacher;
+        return {
+            ...s,
+            sessionType: s.sessionType || (s.practiceGroupId ? "PRACTICE" : "THEORY"),
+            practiceGroup: s.practiceGroup
                 ? {
-                      id: s.class.teacher.id,
-                      fullName: s.class.teacher.user?.profile?.fullName || s.class.teacher.teacherCode,
+                      id: s.practiceGroup.id,
+                      code: s.practiceGroup.code,
+                      name: s.practiceGroup.name,
+                      groupNumber: s.practiceGroup.groupNumber,
                   }
                 : null,
-        },
-        isOfficial: s.class.assignmentStatus === "APPROVED",
-        scheduleLabel: s.class.assignmentStatus === "APPROVED" ? "Chính thức" : "Dự kiến"
-    });
+            classInfo: {
+                id: s.class.id,
+                code: s.class.code,
+                academicYear: s.class.academicYear,
+                semester: s.class.semester,
+                course: {
+                    id: s.class.course.id,
+                    code: s.class.course.code,
+                    name: s.class.course.name,
+                    credits: s.class.course.credits,
+                },
+                teacher: sessionTeacher
+                    ? {
+                          id: sessionTeacher.id,
+                          fullName: sessionTeacher.user?.profile?.fullName || sessionTeacher.teacherCode,
+                      }
+                    : null,
+            },
+            isOfficial: s.class.assignmentStatus === "APPROVED",
+            scheduleLabel: s.class.assignmentStatus === "APPROVED" ? "Chính thức" : "Dự kiến"
+        };
+    };
 
-    // If student, ONLY return official APPROVED schedules of enrolled classes
+    const scheduleInclude = {
+        practiceGroup: {
+            include: {
+                teacher: { include: { user: { include: { profile: true } } } },
+            },
+        },
+        class: {
+            include: {
+                course: true,
+                department: true,
+                teacher: { include: { user: { include: { profile: true } } } },
+            },
+        },
+    };
+
+    // If student, ONLY return official APPROVED schedules of enrolled classes (filtered by selected practiceGroupId)
     if (role === "STUDENT") {
         const student = await prisma.student.findUnique({ where: { userId } });
         if (!student) throw new AppError(404, "STUDENT_NOT_FOUND", "Không tìm thấy hồ sơ sinh viên.");
 
-        const schedules = await prisma.schedule.findMany({
+        const enrollments = await prisma.classStudent.findMany({
             where: {
-                class: {
-                    assignmentStatus: "APPROVED",
-                    students: {
-                        some: {
-                            studentId: student.id,
-                            registrationStatus: "ENROLLED",
-                        },
-                    },
-                },
+                studentId: student.id,
+                registrationStatus: "ENROLLED",
+                class: { assignmentStatus: "APPROVED" },
             },
-            include: {
-                class: {
-                    include: {
-                        course: true,
-                        department: true,
-                        teacher: { include: { user: { include: { profile: true } } } },
-                    },
-                },
-            },
+            select: { classId: true, practiceGroupId: true },
+        });
+        if (enrollments.length === 0) return [];
+        const groupMap = new Map(enrollments.map((e) => [e.classId, e.practiceGroupId]));
+
+        const schedules = await prisma.schedule.findMany({
+            where: { classId: { in: enrollments.map((e) => e.classId) } },
+            include: scheduleInclude,
             orderBy: { date: "asc" },
         });
 
-        return schedules.map(mapSchedule);
+        return schedules
+            .filter((s) => !s.practiceGroupId || s.practiceGroupId === groupMap.get(s.classId))
+            .map(mapSchedule);
     }
 
-    // If teacher, get schedule of classes they teach
+    // If teacher, get schedule of classes or practice groups they teach
     if (role === "TEACHER") {
         const teacher = await prisma.teacher.findUnique({ where: { userId } });
         if (!teacher) throw new AppError(404, "TEACHER_NOT_FOUND", "Không tìm thấy hồ sơ giảng viên.");
 
-        const classWhere: any = { teacherId: teacher.id };
-        if (!includeTentative) {
-            classWhere.assignmentStatus = "APPROVED";
-        }
-
+        const approvalFilter = includeTentative ? {} : { assignmentStatus: "APPROVED" as const };
         const schedules = await prisma.schedule.findMany({
-            where: { class: classWhere },
-            include: {
-                class: {
-                    include: {
-                        course: true,
-                        department: true,
-                        teacher: { include: { user: { include: { profile: true } } } },
-                    },
-                },
+            where: {
+                OR: [
+                    { class: { teacherId: teacher.id, ...approvalFilter } },
+                    { practiceGroup: { teacherId: teacher.id }, class: approvalFilter },
+                ],
             },
+            include: scheduleInclude,
             orderBy: { date: "asc" },
         });
 
         return schedules.map(mapSchedule);
     }
 
-    // If admin, return all (or APPROVED unless includeTentative=true)
+    // If admin, return all
     const adminSchedules = await prisma.schedule.findMany({
-        include: {
-            class: {
-                include: {
-                    course: true,
-                    department: true,
-                    teacher: { include: { user: { include: { profile: true } } } },
-                },
-            },
-        },
+        include: scheduleInclude,
         orderBy: { date: "asc" },
     });
     return adminSchedules.map(mapSchedule);
 };
 
 export const addSchedule = async (data: any) => {
+    if (data.practiceGroupId) {
+        const pg = await prisma.classPracticeGroup.findUnique({ where: { id: data.practiceGroupId } });
+        if (!pg || pg.classId !== data.classId) {
+            throw new AppError(400, "INVALID_PRACTICE_GROUP", "Nhóm thực hành không thuộc lớp học phần này.");
+        }
+    }
     return prisma.schedule.create({
         data: {
             classId: data.classId,
             date: new Date(data.date),
             shift: data.shift,
             room: data.room,
+            sessionType: data.sessionType ?? (data.practiceGroupId ? "PRACTICE" : "THEORY"),
+            practiceGroupId: data.practiceGroupId ?? null,
             type: data.type ?? "OFFLINE",
             status: data.status ?? "ACTIVE",
         }
@@ -486,16 +583,21 @@ export const getAttendanceSessions = async (
     const classWhere: any = {
         assignmentStatus: "APPROVED",
     };
-    if (user.role === "TEACHER") {
-        if (!user.teacherId) throw new AppError(403, "FORBIDDEN", "Chỉ giảng viên mới được xem buổi điểm danh.");
-        classWhere.teacherId = user.teacherId;
-    }
     if (query.classId) classWhere.id = query.classId;
 
     const where: any = {
-        class: classWhere,
         status: { in: ["ACTIVE", "MAKEUP"] },
     };
+
+    if (user.role === "TEACHER") {
+        if (!user.teacherId) throw new AppError(403, "FORBIDDEN", "Chỉ giảng viên mới được xem buổi điểm danh.");
+        where.OR = [
+            { class: { ...classWhere, teacherId: user.teacherId } },
+            { practiceGroup: { teacherId: user.teacherId }, class: classWhere },
+        ];
+    } else {
+        where.class = classWhere;
+    }
 
     if (query.date) {
         const d = new Date(query.date);
@@ -510,6 +612,15 @@ export const getAttendanceSessions = async (
     const schedules = await prisma.schedule.findMany({
         where,
         include: {
+            practiceGroup: {
+                include: {
+                    _count: {
+                        select: {
+                            students: { where: { registrationStatus: "ENROLLED" } },
+                        },
+                    },
+                },
+            },
             class: {
                 include: {
                     course: true,
@@ -537,6 +648,15 @@ export const getAttendanceSessions = async (
             shift: sc.shift,
             room: sc.room,
             type: sc.type,
+            sessionType: sc.sessionType || (sc.practiceGroupId ? "PRACTICE" : "THEORY"),
+            practiceGroup: sc.practiceGroup
+                ? {
+                      id: sc.practiceGroup.id,
+                      code: sc.practiceGroup.code,
+                      name: sc.practiceGroup.name,
+                      groupNumber: sc.practiceGroup.groupNumber,
+                  }
+                : null,
             status: sc.status,
             classInfo: {
                 id: sc.class.id,
@@ -545,7 +665,7 @@ export const getAttendanceSessions = async (
                     code: sc.class.course.code,
                     name: sc.class.course.name,
                 },
-                enrolledCount: sc.class._count.students,
+                enrolledCount: sc.practiceGroup ? sc.practiceGroup._count.students : sc.class._count.students,
             },
             attendanceMarked: sc.attendances.length > 0,
             presentCount,
@@ -562,6 +682,7 @@ export const getScheduleAttendanceRoster = async (
     const schedule = await prisma.schedule.findUnique({
         where: { id: scheduleId },
         include: {
+            practiceGroup: { select: { id: true, code: true, name: true, groupNumber: true, teacherId: true } },
             class: {
                 include: {
                     course: true,
@@ -578,7 +699,7 @@ export const getScheduleAttendanceRoster = async (
                     },
                     schedules: {
                         where: { status: { in: ["ACTIVE", "MAKEUP"] } },
-                        select: { id: true },
+                        select: { id: true, practiceGroupId: true },
                     },
                 },
             },
@@ -590,29 +711,47 @@ export const getScheduleAttendanceRoster = async (
         throw new AppError(404, "SCHEDULE_NOT_FOUND", "Không tìm thấy buổi học.");
     }
 
-    if (user.role === "TEACHER" && schedule.class.teacherId !== user.teacherId) {
-        throw new AppError(403, "FORBIDDEN", "Bạn không có quyền điểm danh lớp học phần này.");
+    if (
+        user.role === "TEACHER" &&
+        schedule.class.teacherId !== user.teacherId &&
+        schedule.practiceGroup?.teacherId !== user.teacherId
+    ) {
+        throw new AppError(403, "FORBIDDEN", "Bạn không có quyền điểm danh buổi học này.");
     }
 
-    const totalSessionsInClass = Math.max(1, schedule.class.schedules.length);
-    const scheduleIdsInClass = schedule.class.schedules.map((s) => s.id);
+    const rosterEnrollments = schedule.practiceGroupId
+        ? schedule.class.students.filter((cs) => cs.practiceGroupId === schedule.practiceGroupId)
+        : schedule.class.students;
 
-    const allClassAbsences = await prisma.attendance.groupBy({
-        by: ["studentId"],
+    const scheduleIdsInClass = schedule.class.schedules.map((s) => s.id);
+    const allClassAbsences = await prisma.attendance.findMany({
         where: {
             scheduleId: { in: scheduleIdsInClass },
             status: { in: ["ABSENT", "EXCUSED"] },
         },
-        _count: { status: true },
+        select: { studentId: true, scheduleId: true },
     });
 
-    const absenceCountMap = new Map(allClassAbsences.map((a) => [a.studentId, a._count.status]));
+    const absByStudent = new Map<string, Set<string>>();
+    for (const a of allClassAbsences) {
+        const set = absByStudent.get(a.studentId) || new Set<string>();
+        set.add(a.scheduleId);
+        absByStudent.set(a.studentId, set);
+    }
+
     const attendanceMap = new Map(schedule.attendances.map((a) => [a.studentId, a]));
 
-    const students = schedule.class.students
+    const students = rosterEnrollments
         .map((cs) => {
             const att = attendanceMap.get(cs.studentId);
-            const totalAbsencesInClass = absenceCountMap.get(cs.studentId) ?? 0;
+            const applicableSchedules = schedule.class.schedules.filter(
+                (s) => !s.practiceGroupId || s.practiceGroupId === cs.practiceGroupId
+            );
+            const totalSessionsInClass = Math.max(1, applicableSchedules.length);
+            const stuAbsSet = absByStudent.get(cs.studentId);
+            const totalAbsencesInClass = stuAbsSet
+                ? applicableSchedules.filter((s) => stuAbsSet.has(s.id)).length
+                : 0;
             const absenceRate = Math.round(((totalAbsencesInClass / totalSessionsInClass) * 100) * 100) / 100;
             return {
                 studentId: cs.studentId,
@@ -620,6 +759,7 @@ export const getScheduleAttendanceRoster = async (
                 fullName: cs.student.user.profile?.fullName || cs.student.studentCode,
                 email: cs.student.user.email,
                 homeroomCode: cs.student.homeroomClass?.code || null,
+                practiceGroupId: cs.practiceGroupId,
                 status: att ? att.status : null,
                 notes: att?.notes || "",
                 totalAbsencesInClass,
@@ -632,6 +772,8 @@ export const getScheduleAttendanceRoster = async (
     return {
         scheduleId: schedule.id,
         classId: schedule.classId,
+        sessionType: schedule.sessionType || (schedule.practiceGroupId ? "PRACTICE" : "THEORY"),
+        practiceGroup: schedule.practiceGroup,
         isLocked: schedule.status === "SUSPENDED",
         students,
     };
@@ -645,11 +787,12 @@ export const saveAttendanceBatch = async (
     const schedule = await prisma.schedule.findUnique({
         where: { id: scheduleId },
         include: {
+            practiceGroup: { select: { teacherId: true } },
             class: {
                 include: {
                     students: {
                         where: { registrationStatus: "ENROLLED" },
-                        select: { studentId: true },
+                        select: { studentId: true, practiceGroupId: true },
                     },
                 },
             },
@@ -665,14 +808,25 @@ export const saveAttendanceBatch = async (
     if (schedule.class.assignmentStatus !== "APPROVED") {
         throw new AppError(400, "CLASS_NOT_OPEN", "Lớp học phần chưa được Khoa duyệt chính thức.");
     }
-    if (user.role === "TEACHER" && schedule.class.teacherId !== user.teacherId) {
-        throw new AppError(403, "FORBIDDEN", "Bạn không phải giảng viên phụ trách lớp học phần này.");
+    if (
+        user.role === "TEACHER" &&
+        schedule.class.teacherId !== user.teacherId &&
+        schedule.practiceGroup?.teacherId !== user.teacherId
+    ) {
+        throw new AppError(403, "FORBIDDEN", "Bạn không phải giảng viên phụ trách buổi học này.");
     }
 
-    const enrolledSet = new Set(schedule.class.students.map((s) => s.studentId));
+    const eligibleStudents = schedule.practiceGroupId
+        ? schedule.class.students.filter((s) => s.practiceGroupId === schedule.practiceGroupId)
+        : schedule.class.students;
+    const enrolledSet = new Set(eligibleStudents.map((s) => s.studentId));
     for (const r of records) {
         if (!enrolledSet.has(r.studentId)) {
-            throw new AppError(400, "STUDENT_NOT_IN_CLASS", `Sinh viên (${r.studentId}) không thuộc danh sách lớp.`);
+            throw new AppError(
+                400,
+                "STUDENT_NOT_IN_CLASS",
+                `Sinh viên (${r.studentId}) không thuộc danh sách buổi học/nhóm thực hành này.`
+            );
         }
     }
 
@@ -746,7 +900,7 @@ export const getStudentAttendanceStats = async (
                             course: true,
                             schedules: {
                                 where: { status: { in: ["ACTIVE", "MAKEUP"] } },
-                                select: { id: true },
+                                select: { id: true, practiceGroupId: true },
                             },
                         },
                     },
@@ -760,7 +914,7 @@ export const getStudentAttendanceStats = async (
 
     const records = await prisma.attendance.findMany({
         where: { studentId },
-        include: { schedule: { select: { classId: true } } },
+        include: { schedule: { select: { classId: true, practiceGroupId: true } } },
     });
 
     const stats: Record<string, number> = {
@@ -780,8 +934,12 @@ export const getStudentAttendanceStats = async (
 
     const byClass = student.classes.map((cs) => {
         const cls = cs.class;
-        const classRecords = records.filter((r) => r.schedule.classId === cls.id);
-        const totalSessions = cls.schedules.length;
+        const applicableSchedules = cls.schedules.filter(
+            (s) => !s.practiceGroupId || s.practiceGroupId === cs.practiceGroupId
+        );
+        const applicableIds = new Set(applicableSchedules.map((s) => s.id));
+        const classRecords = records.filter((r) => applicableIds.has(r.scheduleId));
+        const totalSessions = applicableSchedules.length;
         const absentCount = classRecords.filter((r) => r.status === "ABSENT" || r.status === "EXCUSED").length;
         const absenceRate = totalSessions > 0 ? Math.round((absentCount / totalSessions) * 1000) / 10 : 0;
         return {
@@ -1572,14 +1730,26 @@ export const addBulkSchedule = async (data: {
     daysOfWeek: number[]; // 0 = Sunday, 1 = Monday...
     shift: string;
     room: string;
+    sessionType?: "THEORY" | "PRACTICE";
+    practiceGroupId?: string | null;
 }) => {
-    const { classId, startDate, endDate, daysOfWeek, shift, room } = data;
+    const { classId, startDate, endDate, daysOfWeek, shift, room, sessionType, practiceGroupId } = data;
     const start = new Date(startDate);
     const end = new Date(endDate);
     
     // Find class and teacher
     const classInfo = await prisma.class.findUnique({ where: { id: classId } });
     if (!classInfo) throw new Error("Class not found");
+
+    let resolvedTeacherId = classInfo.teacherId;
+    if (practiceGroupId) {
+        const pg = await prisma.classPracticeGroup.findUnique({ where: { id: practiceGroupId } });
+        if (!pg || pg.classId !== classId) {
+            throw new Error("Nhóm thực hành không thuộc lớp học phần này.");
+        }
+        resolvedTeacherId = pg.teacherId || classInfo.teacherId;
+    }
+    const resolvedSessionType = sessionType ?? (practiceGroupId ? "PRACTICE" : "THEORY");
 
     const schedulesToCreate = [];
     const currentDate = new Date(start);
@@ -1598,15 +1768,16 @@ export const addBulkSchedule = async (data: {
                 throw new Error(`Phòng ${room} đã được đặt vào ngày ${currentDate.toISOString().split('T')[0]} trong ${shift}`);
             }
 
-            // Check for teacher conflict if class has a teacher
-            if (classInfo.teacherId) {
+            // Check for teacher conflict if class/group has a teacher
+            if (resolvedTeacherId) {
                 const existingTeacherConflict = await prisma.schedule.findFirst({
                     where: {
                         date: currentDate,
                         shift,
-                        class: {
-                            teacherId: classInfo.teacherId
-                        }
+                        OR: [
+                            { class: { teacherId: resolvedTeacherId }, practiceGroupId: null },
+                            { practiceGroup: { teacherId: resolvedTeacherId } },
+                        ],
                     }
                 });
                 if (existingTeacherConflict) {
@@ -1618,7 +1789,9 @@ export const addBulkSchedule = async (data: {
                 classId,
                 date: new Date(currentDate),
                 shift,
-                room
+                room,
+                sessionType: resolvedSessionType,
+                practiceGroupId: practiceGroupId ?? null,
             });
         }
         currentDate.setDate(currentDate.getDate() + 1);
@@ -1653,6 +1826,12 @@ export const getAvailableClasses = async (academicYear: string, semester: number
             teacher: {
                 include: {
                     user: { select: { username: true, profile: { select: { fullName: true } } } }
+                }
+            },
+            practiceGroups: {
+                orderBy: { groupNumber: "asc" },
+                include: {
+                    _count: { select: { students: { where: { registrationStatus: "ENROLLED" } } } }
                 }
             },
             schedules: {

@@ -168,6 +168,25 @@ export const createClass = async (req: Request, res: Response) => {
     }
 };
 
+export const configurePracticeGroups = async (req: Request, res: Response) => {
+    try {
+        const id = req.params.id as string;
+        const result = validation.configurePracticeGroupsSchema.safeParse(req.body ?? {});
+        if (!result.success) {
+            return res.status(400).json({
+                statusCode: 400,
+                errorCode: "VALIDATION_ERROR",
+                message: "Dữ liệu cấu hình nhóm thực hành không hợp lệ",
+                errors: result.error.flatten(),
+            });
+        }
+        const groups = await academicService.configurePracticeGroups(id, result.data.groups);
+        return res.status(200).json({ message: "Cấu hình nhóm thực hành thành công", data: groups });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};
+
 export const assignClassesDepartment = async (req: Request, res: Response) => {
     try {
         const result = validation.assignClassesDepartmentSchema.safeParse(req.body);

@@ -288,6 +288,7 @@ model Teacher {
   maxTeachingHours Int             @default(270)
 
   classes            Class[]
+  practiceGroups     ClassPracticeGroup[]      @relation("PracticeGroupTeacher")
   homeroomClasses    HomeroomClass[]
   rescheduleRequests RescheduleRequest[]
   appointments       OfficeHourAppointment[]   @relation("TeacherInAppointment")
@@ -422,11 +423,13 @@ model HomeroomClass {
 }
 
 model Course {
-  id          String  @id @default(uuid())
-  code        String  @unique
-  name        String
-  credits     Int
-  description String?
+  id              String  @id @default(uuid())
+  code            String  @unique
+  name            String
+  credits         Int
+  theoryCredits   Int     @default(2)
+  practiceCredits Int     @default(1)
+  description     String?
 
   departmentId String?
   department   Department? @relation(fields: [departmentId], references: [id])
@@ -488,10 +491,11 @@ model Class {
   maxCapacity Int         @default(60)
   status      ClassStatus @default(PENDING)
 
-  students  ClassStudent[]
-  schedules Schedule[]
-  exams     Exam[]
-  grades    Grade[]
+  students       ClassStudent[]
+  practiceGroups ClassPracticeGroup[]
+  schedules      Schedule[]
+  exams          Exam[]
+  grades         Grade[]
 
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
@@ -507,6 +511,29 @@ model Class {
   team                Team?
 }
 
+model ClassPracticeGroup {
+  id          String   @id @default(uuid())
+  classId     String
+  class       Class    @relation(fields: [classId], references: [id], onDelete: Cascade)
+
+  groupNumber Int
+  code        String
+  name        String
+  maxCapacity Int      @default(30)
+
+  teacherId   String?
+  teacher     Teacher? @relation("PracticeGroupTeacher", fields: [teacherId], references: [id])
+
+  students    ClassStudent[]
+  schedules   Schedule[]
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([classId, groupNumber])
+  @@unique([classId, code])
+}
+
 model ClassStudent {
   id      String @id @default(uuid())
   classId String
@@ -514,6 +541,9 @@ model ClassStudent {
 
   studentId String
   student   Student @relation(fields: [studentId], references: [id])
+
+  practiceGroupId String?
+  practiceGroup   ClassPracticeGroup? @relation(fields: [practiceGroupId], references: [id], onDelete: SetNull)
 
   registrationStatus RegistrationStatus @default(ENROLLED)
   isManualOverride   Boolean            @default(false)
@@ -529,6 +559,10 @@ model Schedule {
   id      String @id @default(uuid())
   classId String
   class   Class  @relation(fields: [classId], references: [id])
+
+  sessionType     String              @default("THEORY") // THEORY, PRACTICE
+  practiceGroupId String?
+  practiceGroup   ClassPracticeGroup? @relation(fields: [practiceGroupId], references: [id], onDelete: SetNull)
 
   date             DateTime @db.Date
   shift            String
