@@ -276,3 +276,12 @@ export const getEvaluationSurveyResults = async (req: Request, res: Response) =>
         return handleControllerError(res, error);
     }
 };
+
+export const deleteEvaluationSurvey = async (req: Request, res: Response) => {
+    try {
+        const data = await affairsExtensions.deleteEvaluationSurvey(req.params.id as string);
+        return res.status(200).json({ message: "Đã xóa đợt khảo sát giảng viên thành công", data });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};

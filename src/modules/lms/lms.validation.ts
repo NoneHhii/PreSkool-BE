@@ -159,11 +159,15 @@ export const createForumCommentSchema = z.object({
     parentId: z.string().uuid().optional().nullable()
 });
 
-export const voteForumSchema = z.object({
-    threadId: z.string().uuid().optional(),
-    commentId: z.string().uuid().optional(),
-    vote: z.number().int().min(-1).max(1).default(1)
-});
+export const voteForumSchema = z
+    .object({
+        threadId: z.string().uuid().optional().nullable(),
+        commentId: z.string().uuid().optional().nullable(),
+        vote: z.coerce.number().int().min(-1).max(1).default(1),
+    })
+    .refine((data) => Boolean(data.threadId || data.commentId), {
+        message: "Cần truyền threadId hoặc commentId để bình chọn.",
+    });
 
 export const createVirtualClassroomSchema = z.object({
     classId: z.string().uuid(),

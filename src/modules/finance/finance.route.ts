@@ -8,7 +8,7 @@ const router = Router();
 router.use(authenticate);
 
 // Configs
-router.get("/configs", requireRole("ADMIN", "TEACHER"), financeController.getTuitionConfigs);
+router.get("/configs", requireRole("ADMIN"), financeController.getTuitionConfigs);
 router.post("/configs", requireNotAuditor, requireRole("ADMIN"), financeController.createTuitionConfig);
 router.put("/configs/:id", requireNotAuditor, requireRole("ADMIN"), financeController.updateTuitionConfig);
 router.delete("/configs/:id", requireNotAuditor, requireRole("ADMIN"), financeController.deleteTuitionConfig);

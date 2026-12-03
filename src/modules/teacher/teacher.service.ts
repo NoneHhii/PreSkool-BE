@@ -1,6 +1,7 @@
 import prisma from "../../config/prisma";
 import { AttendanceStatus } from "@prisma/client";
 import { AppError } from "../../utils/errors.ts";
+import { SAFE_USER_SELECT } from "../../utils/prisma-select.ts";
 
 export const getMySchedule = async (
     teacherId: string,
@@ -51,7 +52,7 @@ export const getAssignedClasses = async (teacherId: string) => {
 export const getClassRoster = async (classId: string) => {
     return prisma.classStudent.findMany({
         where: { classId, registrationStatus: "ENROLLED" },
-        include: { student: { include: { user: { include: { profile: true } }, homeroomClass: true } } }
+        include: { student: { include: { user: { select: SAFE_USER_SELECT }, homeroomClass: true } } }
     });
 };
 

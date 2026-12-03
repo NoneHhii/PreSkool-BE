@@ -381,7 +381,8 @@ export const updateTeacher = async (req: Request, res: Response) => {
 export const updateTeacherQualifiedCourses = async (req: Request, res: Response) => {
     try {
         const user = (req as any).user;
-        if (user?.role === "TEACHER" && !["HEAD_OF_DEPARTMENT", "DEAN", "VICE_DEAN"].includes(user.teacher?.position)) {
+        const userPositions = user?.teacher?.effectivePositions ?? (user?.teacher?.position ? [user.teacher.position] : []);
+        if (user?.role === "TEACHER" && !userPositions.some((p: string) => ["HEAD_OF_DEPARTMENT", "DEAN", "VICE_DEAN"].includes(p))) {
             return res.status(403).json({ message: "Forbidden: Chỉ Admin hoặc Trưởng BM/Khoa mới được gán chuyên môn giảng dạy" });
         }
         const id = req.params.id as string;

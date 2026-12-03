@@ -1,6 +1,7 @@
 import prisma from "../../config/prisma.ts";
 import { AppError } from "../../utils/errors.ts";
 import { syncStudentTeamMembership } from "../teams/teams.service.ts";
+import { SAFE_USER_SELECT } from "../../utils/prisma-select.ts";
 
 const HOURS_PER_CREDIT = 15;
 const MAX_ALLOWED_ABSENCE_RATE = 20;
@@ -365,7 +366,17 @@ export const updateCourse = async (id: string, data: any) => {
 
 // Class
 export const getClasses = async (
-    user?: { role: string; studentId?: string; teacherId?: string },
+    user?: {
+        role: string;
+        studentId?: string;
+        teacherId?: string;
+        teacher?: {
+            position: string;
+            effectivePositions?: string[];
+            facultyId: string | null;
+            departmentId: string | null;
+        };
+    },
     query?: { mine?: boolean; academicYear?: string; semester?: number; courseId?: string; assignmentStatus?: string }
 ) => {
     const where: any = {};
@@ -382,13 +393,63 @@ export const getClasses = async (
                 registrationStatus: "ENROLLED",
             },
         };
-    } else if (user?.role === "TEACHER" && query?.mine) {
+    } else if (user?.role === "TEACHER") {
         if (!user.teacherId) return [];
-        where.OR = [
-            { teacherId: user.teacherId },
-            { practiceGroups: { some: { teacherId: user.teacherId } } },
-        ];
+        const positions = user.teacher?.effectivePositions ?? (user.teacher?.position ? [user.teacher.position] : []);
+        const isDean = positions.some((p) => p === "DEAN" || p === "VICE_DEAN");
+        const isHead = positions.includes("HEAD_OF_DEPARTMENT");
+
+        if (query?.mine || (!isDean && !isHead)) {
+            where.OR = [
+                { teacherId: user.teacherId },
+                { practiceGroups: { some: { teacherId: user.teacherId } } },
+            ];
+        } else if (isDean && user.teacher?.facultyId) {
+            where.OR = [
+                { teacherId: user.teacherId },
+                { practiceGroups: { some: { teacherId: user.teacherId } } },
+                { department: { facultyId: user.teacher.facultyId } },
+            ];
+        } else if (isHead && user.teacher?.departmentId) {
+            where.OR = [
+                { teacherId: user.teacherId },
+                { practiceGroups: { some: { teacherId: user.teacherId } } },
+                { departmentId: user.teacher.departmentId },
+            ];
+        } else {
+            where.OR = [
+                { teacherId: user.teacherId },
+                { practiceGroups: { some: { teacherId: user.teacherId } } },
+            ];
+        }
     }
+
+    const includeStudentsForRole =
+        user?.role === "ADMIN"
+            ? {
+                  students: {
+                      include: {
+                          student: {
+                              include: { user: { select: SAFE_USER_SELECT } },
+                          },
+                      },
+                  },
+              }
+            : user?.role === "STUDENT" && user.studentId
+            ? {
+                  students: {
+                      where: { studentId: user.studentId },
+                      select: {
+                          id: true,
+                          classId: true,
+                          studentId: true,
+                          registrationStatus: true,
+                          practiceGroupId: true,
+                          enrolledAt: true,
+                      },
+                  },
+              }
+            : {};
 
     return prisma.class.findMany({
         where,
@@ -396,27 +457,25 @@ export const getClasses = async (
             course: true,
             department: { include: { faculty: true } },
             teacher: {
-                include: { user: { include: { profile: true } } }
+                include: { user: { select: SAFE_USER_SELECT } },
             },
             approvedBy: {
-                include: { user: { include: { profile: true } } }
+                include: { user: { select: SAFE_USER_SELECT } },
             },
             practiceGroups: {
                 orderBy: { groupNumber: "asc" },
                 include: {
-                    teacher: { include: { user: { include: { profile: true } } } },
-                    _count: { select: { students: { where: { registrationStatus: "ENROLLED" } } } }
-                }
+                    teacher: { include: { user: { select: SAFE_USER_SELECT } } },
+                    _count: { select: { students: { where: { registrationStatus: "ENROLLED" } } } },
+                },
             },
             _count: {
                 select: {
-                    students: { where: { registrationStatus: "ENROLLED" } }
-                }
+                    students: { where: { registrationStatus: "ENROLLED" } },
+                },
             },
-            students: {
-                include: { student: { include: { user: { include: { profile: true } } } } }
-            }
-        }
+            ...includeStudentsForRole,
+        },
     });
 };
 

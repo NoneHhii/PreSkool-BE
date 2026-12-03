@@ -637,3 +637,40 @@ export const deleteMessage = async (req: Request, res: Response) => {
         return handleControllerError(res, error);
     }
 };
+
+export const getWebRtcIceServers = async (_req: Request, res: Response) => {
+    try {
+        const iceServers: any[] = [
+            { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
+        ];
+
+        const turnUrlsRaw = process.env.TURN_URLS || process.env.TURN_URL;
+        const turnConfigured = Boolean(turnUrlsRaw && process.env.TURN_USERNAME && process.env.TURN_CREDENTIAL);
+        if (turnUrlsRaw) {
+            const urls = turnUrlsRaw
+                .split(",")
+                .map((u) => u.trim())
+                .filter(Boolean);
+            if (urls.length > 0) {
+                iceServers.push({
+                    urls,
+                    ...(process.env.TURN_USERNAME ? { username: process.env.TURN_USERNAME } : {}),
+                    ...(process.env.TURN_CREDENTIAL ? { credential: process.env.TURN_CREDENTIAL } : {}),
+                });
+            }
+        }
+
+        const livekitUrl = process.env.LIVEKIT_URL || null;
+        return res.status(200).json({
+            message: "Lấy cấu hình ICE/WebRTC thành công",
+            data: {
+                iceServers,
+                turnConfigured,
+                sfuProvider: livekitUrl ? "LIVEKIT" : "MESH_P2P",
+                sfuUrl: livekitUrl,
+            },
+        });
+    } catch (error) {
+        return handleControllerError(res, error);
+    }
+};

@@ -1,5 +1,6 @@
 import prisma from "../../config/prisma.ts";
 import { AppError } from "../../utils/errors.ts";
+import { SAFE_USER_SELECT } from "../../utils/prisma-select.ts";
 
 const computeTpClassification = (score: number) => {
     if (score >= 90) return "Xuất sắc";
@@ -167,7 +168,7 @@ export const createStudentRequest = async (data: {
         include: {
             student: {
                 include: {
-                    user: { include: { profile: true } },
+                    user: { select: SAFE_USER_SELECT },
                     homeroomClass: { select: { id: true, code: true, name: true } },
                 },
             },
@@ -179,7 +180,7 @@ export const getStudentRequests = async (studentId: string) => {
     return prisma.studentRequest.findMany({
         where: { studentId },
         include: {
-            student: { include: { user: { include: { profile: true } } } },
+            student: { include: { user: { select: SAFE_USER_SELECT } } },
         },
         orderBy: { createdAt: "desc" },
     });
@@ -206,7 +207,7 @@ export const getAllStudentRequests = async (
         include: {
             student: {
                 include: {
-                    user: { include: { profile: true } },
+                    user: { select: SAFE_USER_SELECT },
                     homeroomClass: { select: { id: true, code: true, name: true } },
                 },
             },
@@ -239,7 +240,7 @@ export const updateStudentRequest = async (
                 ...(data.resultAttachmentUrl !== undefined ? { resultAttachmentUrl: data.resultAttachmentUrl } : {}),
             },
             include: {
-                student: { include: { user: { include: { profile: true } } } },
+                student: { include: { user: { select: SAFE_USER_SELECT } } },
             },
         });
 

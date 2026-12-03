@@ -1,5 +1,6 @@
 import prisma from "../../config/prisma.ts";
 import { hashPassword, comparePassword } from "../../utils/password.ts";
+import { resolveEffectiveTeacherLeadership } from "../../utils/prisma-select.ts";
 import type { AcademicDegree, ContractType, TeacherPosition } from "@prisma/client";
 
 interface createUserInput {
@@ -142,6 +143,9 @@ export const getMyProfile = async (userId: string) => {
                 include: {
                     faculty: { select: { id: true, code: true, name: true } },
                     department: { select: { id: true, code: true, name: true } },
+                    deanOfFaculty: { select: { id: true, code: true, name: true } },
+                    viceDeanOfFaculty: { select: { id: true, code: true, name: true } },
+                    headedDepartment: { select: { id: true, code: true, name: true, facultyId: true } },
                     qualifiedCourses: {
                         include: {
                             course: { select: { id: true, code: true, name: true, credits: true } }
@@ -160,6 +164,14 @@ export const getMyProfile = async (userId: string) => {
     }
 
     const { passwordHash, ...userWithoutPassword } = user;
+    if (userWithoutPassword.teacher) {
+        const t: any = userWithoutPassword.teacher;
+        (userWithoutPassword as any).teacher = {
+            ...t,
+            ...resolveEffectiveTeacherLeadership(t),
+            faculty: t.deanOfFaculty ?? t.viceDeanOfFaculty ?? t.faculty,
+        };
+    }
     if (userWithoutPassword.student) {
         const s: any = userWithoutPassword.student;
         const normalizedStatus = s.status === "STUDYING" ? "ACTIVE" : s.status;

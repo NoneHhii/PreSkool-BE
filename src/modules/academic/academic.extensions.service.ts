@@ -477,12 +477,13 @@ export const unlockAttendanceSession = async (scheduleId: string) => {
 // =============================================================================
 
 export const getRescheduleRequests = async (
-    user: { role: string; teacherId?: string; teacher?: { position: string } },
+    user: { role: string; teacherId?: string; teacher?: { position: string; effectivePositions?: string[] } },
     query?: { status?: string }
 ) => {
     const where: any = {};
     if (query?.status) where.status = query.status;
-    if (user.role === "TEACHER" && !["DEAN", "VICE_DEAN"].includes(user.teacher?.position || "")) {
+    const positions = user.teacher?.effectivePositions ?? (user.teacher?.position ? [user.teacher.position] : []);
+    if (user.role === "TEACHER" && !positions.some((p) => p === "DEAN" || p === "VICE_DEAN")) {
         where.teacherId = user.teacherId;
     }
 

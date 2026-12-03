@@ -34,6 +34,11 @@ export const uploadExcel = multer({
 export const IS_SERVERLESS = Boolean(
     process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT
 );
+export const MAX_UPLOAD_FILE_SIZE_MB = IS_SERVERLESS ? 4 : 25;
+export const getMaxUploadFileSizeMb = () =>
+    process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT
+        ? 4
+        : 25;
 export const UPLOAD_ROOT_DIR = IS_SERVERLESS
     ? path.join(os.tmpdir(), "uploads")
     : path.resolve(process.cwd(), "uploads");
@@ -113,7 +118,7 @@ const courseFileFilter: multer.Options["fileFilter"] = (_req, file, cb) => {
 export const uploadCourseFile = multer({
     storage: lmsDiskStorage,
     limits: {
-        fileSize: 25 * 1024 * 1024, // 25MB
+        fileSize: MAX_UPLOAD_FILE_SIZE_MB * 1024 * 1024,
     },
     fileFilter: courseFileFilter,
 });
@@ -121,7 +126,7 @@ export const uploadCourseFile = multer({
 export const uploadCourseFileMemory = multer({
     storage: multer.memoryStorage(),
     limits: {
-        fileSize: 25 * 1024 * 1024, // 25MB
+        fileSize: MAX_UPLOAD_FILE_SIZE_MB * 1024 * 1024,
     },
     fileFilter: courseFileFilter,
 });

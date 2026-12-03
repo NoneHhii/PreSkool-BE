@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import { env } from "../config/env.ts";
 
@@ -14,6 +15,7 @@ export const generateAccessToken = (
         env.jwtAccessSecret,
         {
             expiresIn: env.accessTokenExpiresIn as jwt.SignOptions["expiresIn"],
+            jwtid: crypto.randomUUID(),
         }
     );
 };
@@ -26,6 +28,7 @@ export const generateRefreshToken = (
         env.jwtRefreshSecret,
         {
             expiresIn: env.refreshTokenExpiresIn as jwt.SignOptions["expiresIn"],
+            jwtid: crypto.randomUUID(),
         }
     );
 };

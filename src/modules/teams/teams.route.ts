@@ -18,6 +18,7 @@ router.get("/my", teamsController.getMyTeams);
 // =============================================================================
 // 2. VIDEO CONFERENCING & INTERACTIVE TOOLS
 // =============================================================================
+router.get("/webrtc/ice-servers", teamsController.getWebRtcIceServers);
 router.post("/meetings", requireNotAuditor, teamsController.scheduleMeeting);
 router.get("/meetings/:meetingId", teamsController.getMeetingDetail);
 router.post("/meetings/:meetingId/join", requireNotAuditor, teamsController.joinMeeting);

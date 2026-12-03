@@ -1,5 +1,7 @@
 import prisma from "../../config/prisma.ts";
 import { AppError } from "../../utils/errors.ts";
+import { SAFE_USER_SELECT } from "../../utils/prisma-select.ts";
+import { getMaxUploadFileSizeMb } from "../../config/upload.ts";
 
 // =============================================================================
 // 1. KHÔNG GIAN KHÓA HỌC & HỌC LIỆU (COURSE CONTENT & MATERIALS)
@@ -68,7 +70,7 @@ export const getCourseSpace = async (classId: string, studentId?: string) => {
         where: { id: classId },
         include: {
             course: true,
-            teacher: { include: { user: { include: { profile: true } } } },
+            teacher: { include: { user: { select: SAFE_USER_SELECT } } },
             lmsmodules: {
                 include: {
                     materials: {
@@ -285,6 +287,8 @@ export const getAssignmentsByClass = async (classId: string, studentId?: string)
         orderBy: { deadline: 'asc' }
     });
 
+    const maxUploadMb = getMaxUploadFileSizeMb();
+
     return assignments.map((a: any) => {
         const mySubmission = a.submissions?.[0] || null;
         return {
@@ -297,7 +301,9 @@ export const getAssignmentsByClass = async (classId: string, studentId?: string)
             allowLate: a.allowLate,
             isGroup: a.isGroup,
             submissionType: a.submissionType,
-            maxFileSizeMb: a.maxFileSizeMb,
+            maxFileSizeMb: Math.min(a.maxFileSizeMb ?? maxUploadMb, maxUploadMb),
+            configuredMaxFileSizeMb: a.maxFileSizeMb,
+            serverMaxFileSizeMb: maxUploadMb,
             allowedFileTypes: a.allowedFileTypes,
             totalSubmissions: a._count.submissions,
             mySubmission: mySubmission ? {
@@ -327,8 +333,14 @@ export const getAssignmentDetail = async (assignmentId: string, studentId?: stri
         }
     });
 
-    if (!assignment) throw new Error("Assignment not found");
-    return assignment;
+    if (!assignment) throw new AppError(404, "ASSIGNMENT_NOT_FOUND", "Không tìm thấy bài tập.");
+    const maxUploadMb = getMaxUploadFileSizeMb();
+    return {
+        ...assignment,
+        maxFileSizeMb: Math.min(assignment.maxFileSizeMb ?? maxUploadMb, maxUploadMb),
+        configuredMaxFileSizeMb: assignment.maxFileSizeMb,
+        serverMaxFileSizeMb: maxUploadMb,
+    };
 };
 
 export const createAssignmentGroup = async (classId: string, name: string, studentIds?: string[]) => {
@@ -343,7 +355,7 @@ export const createAssignmentGroup = async (classId: string, name: string, stude
                 }))
             } : undefined
         },
-        include: { members: { include: { student: { include: { user: { include: { profile: true } } } } } } }
+        include: { members: { include: { student: { include: { user: { select: SAFE_USER_SELECT } } } } } }
     });
 };
 
@@ -389,7 +401,7 @@ export const getAssignmentGroups = async (classId: string) => {
             members: {
                 include: {
                     student: {
-                        include: { user: { include: { profile: true } } }
+                        include: { user: { select: SAFE_USER_SELECT } }
                     }
                 }
             }
@@ -501,8 +513,8 @@ export const getSubmissionsByAssignment = async (
     return prisma.assignmentSubmission.findMany({
         where,
         include: {
-            student: { include: { user: { include: { profile: true } } } },
-            group: { include: { members: { include: { student: { include: { user: { include: { profile: true } } } } } } } }
+            student: { include: { user: { select: SAFE_USER_SELECT } } },
+            group: { include: { members: { include: { student: { include: { user: { select: SAFE_USER_SELECT } } } } } } }
         },
         orderBy: { submittedAt: 'desc' }
     });
@@ -902,14 +914,27 @@ export const submitQuizAttempt = async (attemptId: string, studentId: string) =>
     }
 
     let totalScore = 0;
+    let correctCount = 0;
     const answerMap = new Map((attempt.answers as any[]).map((a: any) => [a.questionBankId, a]));
+    const questionResults: {
+        questionBankId: string;
+        title: string;
+        content: string;
+        studentAnswer: any;
+        correctAnswer: string | undefined;
+        isCorrect: boolean;
+        earnedPoints: number;
+        maxPoints: number;
+    }[] = [];
 
     for (const q of (attempt.quiz.questions as any[])) {
         const studentAns: any = answerMap.get(q.questionBankId);
         const correctAns = q.questionBank.answer?.trim();
         let isCorrect = false;
+        let parsedStudentAnswer: any = null;
 
         if (studentAns && studentAns.studentAnswer !== undefined && studentAns.studentAnswer !== null) {
+            parsedStudentAnswer = studentAns.studentAnswer;
             const rawAns = typeof studentAns.studentAnswer === 'string'
                 ? studentAns.studentAnswer.trim()
                 : JSON.stringify(studentAns.studentAnswer);
@@ -917,6 +942,7 @@ export const submitQuizAttempt = async (attemptId: string, studentId: string) =>
             // Basic auto-grading
             if (rawAns.toLowerCase() === correctAns?.toLowerCase()) {
                 isCorrect = true;
+                correctCount++;
                 totalScore += q.points;
             }
 
@@ -928,6 +954,17 @@ export const submitQuizAttempt = async (attemptId: string, studentId: string) =>
                 }
             });
         }
+
+        questionResults.push({
+            questionBankId: q.questionBankId,
+            title: q.questionBank.title,
+            content: q.questionBank.content,
+            studentAnswer: parsedStudentAnswer,
+            correctAnswer: correctAns,
+            isCorrect,
+            earnedPoints: isCorrect ? q.points : 0,
+            maxPoints: q.points,
+        });
     }
 
     // Convert to 10-point scale
@@ -936,7 +973,7 @@ export const submitQuizAttempt = async (attemptId: string, studentId: string) =>
         ? Math.round(((totalScore / totalPointsPossible) * 10) * 10) / 10
         : totalScore;
 
-    return prisma.quizAttempt.update({
+    const updatedAttempt = await prisma.quizAttempt.update({
         where: { id: attemptId },
         data: {
             score: scaledScore,
@@ -944,13 +981,22 @@ export const submitQuizAttempt = async (attemptId: string, studentId: string) =>
             submittedAt: new Date()
         }
     });
+
+    return {
+        ...updatedAttempt,
+        correctCount,
+        totalQuestions: (attempt.quiz.questions as any[]).length,
+        totalPoints: totalScore,
+        maxPoints: totalPointsPossible,
+        questionResults,
+    };
 };
 
 export const getQuizMonitoring = async (quizId: string) => {
     return prisma.quizAttempt.findMany({
         where: { quizId },
         include: {
-            student: { include: { user: { include: { profile: true } } } }
+            student: { include: { user: { select: SAFE_USER_SELECT } } }
         },
         orderBy: { startTime: 'desc' }
     });
@@ -1040,36 +1086,85 @@ export const createForumComment = async (threadId: string, authorId: string, dat
 };
 
 export const voteForum = async (userId: string, threadId?: string, commentId?: string, vote: number = 1) => {
+    if (!threadId && !commentId) {
+        throw new AppError(400, "VALIDATION_ERROR", "Cần truyền threadId hoặc commentId để bình chọn.");
+    }
+
     return prisma.$transaction(async (tx) => {
         if (threadId) {
-            await tx.forumVote.upsert({
-                where: { userId_threadId_commentId: { userId, threadId, commentId: "" } },
-                update: { vote },
-                create: { userId, threadId, commentId: "", vote }
+            const thread = await tx.forumThread.findUnique({ where: { id: threadId }, select: { id: true } });
+            if (!thread) {
+                throw new AppError(404, "THREAD_NOT_FOUND", "Không tìm thấy bài thảo luận.");
+            }
+
+            const existingVote = await tx.forumVote.findFirst({
+                where: { userId, threadId, commentId: null },
             });
+
+            if (existingVote) {
+                if (vote === 0) {
+                    await tx.forumVote.delete({ where: { id: existingVote.id } });
+                } else {
+                    await tx.forumVote.update({ where: { id: existingVote.id }, data: { vote } });
+                }
+            } else if (vote !== 0) {
+                await tx.forumVote.create({
+                    data: { userId, threadId, commentId: null, vote },
+                });
+            }
+
             const agg = await tx.forumVote.aggregate({
-                where: { threadId },
-                _sum: { vote: true }
+                where: { threadId, commentId: null },
+                _sum: { vote: true },
             });
+            const upvotes = agg._sum.vote || 0;
             await tx.forumThread.update({
                 where: { id: threadId },
-                data: { upvotes: agg._sum.vote || 0 }
+                data: { upvotes },
             });
-        } else if (commentId) {
-            await tx.forumVote.upsert({
-                where: { userId_threadId_commentId: { userId, threadId: "", commentId } },
-                update: { vote },
-                create: { userId, threadId: "", commentId, vote }
+            return {
+                message: "Đã ghi nhận bình chọn",
+                data: { threadId, commentId: null, vote, upvotes },
+            };
+        }
+
+        if (commentId) {
+            const comment = await tx.forumComment.findUnique({ where: { id: commentId }, select: { id: true } });
+            if (!comment) {
+                throw new AppError(404, "COMMENT_NOT_FOUND", "Không tìm thấy bình luận.");
+            }
+
+            const existingVote = await tx.forumVote.findFirst({
+                where: { userId, commentId, threadId: null },
             });
+
+            if (existingVote) {
+                if (vote === 0) {
+                    await tx.forumVote.delete({ where: { id: existingVote.id } });
+                } else {
+                    await tx.forumVote.update({ where: { id: existingVote.id }, data: { vote } });
+                }
+            } else if (vote !== 0) {
+                await tx.forumVote.create({
+                    data: { userId, threadId: null, commentId, vote },
+                });
+            }
+
             const agg = await tx.forumVote.aggregate({
-                where: { commentId },
-                _sum: { vote: true }
+                where: { commentId, threadId: null },
+                _sum: { vote: true },
             });
+            const upvotes = agg._sum.vote || 0;
             await tx.forumComment.update({
                 where: { id: commentId },
-                data: { upvotes: agg._sum.vote || 0 }
+                data: { upvotes },
             });
+            return {
+                message: "Đã ghi nhận bình chọn",
+                data: { threadId: null, commentId, vote, upvotes },
+            };
         }
+
         return { message: "Vote recorded" };
     });
 };
@@ -1166,37 +1261,83 @@ export const updateGradeWeights = async (classId: string, data: any) => {
 };
 
 export const getGradeWeights = async (classId: string) => {
-    return prisma.gradeWeightConfig.findUnique({
-        where: { classId }
-    });
+    const [config, cls] = await Promise.all([
+        prisma.gradeWeightConfig.findUnique({ where: { classId } }),
+        prisma.class.findUnique({
+            where: { id: classId },
+            select: { processWeight: true, midtermWeight: true, finalWeight: true },
+        }),
+    ]);
+
+    if (config) {
+        return {
+            ...config,
+            erpProcessWeight: cls?.processWeight ?? 20,
+            erpMidtermWeight: cls?.midtermWeight ?? 30,
+            erpFinalWeight: cls?.finalWeight ?? 50,
+            isDefault: false,
+        };
+    }
+
+    return {
+        id: null,
+        classId,
+        quizWeight: 0.3,
+        assignmentWeight: 0.4,
+        midtermWeight: 0.3,
+        finalWeight: 0,
+        rubricRules: null,
+        isLocked: false,
+        erpProcessWeight: cls?.processWeight ?? 20,
+        erpMidtermWeight: cls?.midtermWeight ?? 30,
+        erpFinalWeight: cls?.finalWeight ?? 50,
+        isDefault: true,
+    };
 };
 
 export const getClassGradebook = async (classId: string, studentId?: string) => {
-    const weightConfig = await prisma.gradeWeightConfig.findUnique({ where: { classId } });
-    const quizWeight = weightConfig?.quizWeight ?? 0.3;
-    const assignmentWeight = weightConfig?.assignmentWeight ?? 0.4;
+    const weightConfig = await getGradeWeights(classId);
+    const quizWeight = weightConfig.quizWeight ?? 0.3;
+    const assignmentWeight = weightConfig.assignmentWeight ?? 0.4;
+    const midtermWeight = weightConfig.midtermWeight ?? 0.3;
 
-    const classStudents = await prisma.classStudent.findMany({
-        where: { classId, registrationStatus: "ENROLLED" },
-        include: {
-            student: {
-                include: {
-                    user: { include: { profile: true } },
-                    quizAttempts: {
-                        where: { quiz: { classId } },
-                        orderBy: { score: 'desc' }
-                    },
-                    assignmentSubmissions: {
-                        where: { assignment: { classId } },
-                        orderBy: { score: 'desc' }
+    const [classStudents, erpGrades] = await Promise.all([
+        prisma.classStudent.findMany({
+            where: { classId, registrationStatus: "ENROLLED" },
+            include: {
+                student: {
+                    include: {
+                        user: {
+                            select: {
+                                id: true,
+                                username: true,
+                                email: true,
+                                role: true,
+                                status: true,
+                                profile: true,
+                            },
+                        },
+                        quizAttempts: {
+                            where: { quiz: { classId } },
+                            orderBy: { score: 'desc' }
+                        },
+                        assignmentSubmissions: {
+                            where: { assignment: { classId } },
+                            orderBy: { score: 'desc' }
+                        }
                     }
                 }
             }
-        }
-    });
+        }),
+        prisma.grade.findMany({ where: { classId } }),
+    ]);
+
+    const erpGradeMap = new Map(erpGrades.map((g) => [g.studentId, g]));
 
     const studentSummaries = classStudents.map((cs: any) => {
         const student = cs.student;
+        const erpGrade = erpGradeMap.get(student.id);
+
         // Best scores for quizzes
         const quizScores: Record<string, number | null> = {};
         for (const att of student.quizAttempts) {
@@ -1229,6 +1370,22 @@ export const getClassGradebook = async (classId: string, studentId?: string) => 
             processScore = totalWeights > 0 ? Math.round(((qPart + aPart) / totalWeights) * 10) / 10 : null;
         }
 
+        const midtermScore = erpGrade?.midtermScore ?? null;
+        const finalScore = erpGrade?.finalScore ?? null;
+        const erpProcessScore = erpGrade?.processScore ?? null;
+
+        let weightedScore: number | null = null;
+        if (avgQuiz !== null || avgAssign !== null || midtermScore !== null) {
+            const qPart = (avgQuiz ?? 0) * quizWeight;
+            const aPart = ((avgAssign ?? 0) / 10) * assignmentWeight;
+            const mPart = (midtermScore ?? 0) * midtermWeight;
+            const activeWeight =
+                (avgQuiz !== null ? quizWeight : 0) +
+                (avgAssign !== null ? assignmentWeight : 0) +
+                (midtermScore !== null ? midtermWeight : 0);
+            weightedScore = activeWeight > 0 ? Math.round(((qPart + aPart + mPart) / activeWeight) * 10) / 10 : null;
+        }
+
         return {
             studentId: student.id,
             studentCode: student.studentCode,
@@ -1237,12 +1394,19 @@ export const getClassGradebook = async (classId: string, studentId?: string) => 
             assignScores,
             avgQuiz,
             avgAssign,
-            processScore
+            processScore,
+            midtermScore,
+            finalScore,
+            erpProcessScore,
+            totalScore: erpGrade?.totalScore ?? null,
+            letterGrade: erpGrade?.letterGrade ?? null,
+            gradeStatus: erpGrade?.gradeStatus ?? null,
+            weightedScore,
         };
     });
 
     // Rank students
-    studentSummaries.sort((a, b) => (b.processScore ?? 0) - (a.processScore ?? 0));
+    studentSummaries.sort((a, b) => (b.weightedScore ?? b.processScore ?? 0) - (a.weightedScore ?? a.processScore ?? 0));
     const ranked = studentSummaries.map((s, idx) => ({ ...s, rank: idx + 1 }));
 
     // If student, filter to only return my rank and summary (never leak classmates)
@@ -1250,6 +1414,7 @@ export const getClassGradebook = async (classId: string, studentId?: string) => 
         const myRecord = ranked.find(r => r.studentId === studentId) || null;
         return {
             isStudentView: true,
+            weightConfig,
             myGrade: myRecord,
             roster: myRecord ? [myRecord] : [],
             totalStudents: ranked.length
@@ -1338,7 +1503,7 @@ export const getAdminSupervisionSummary = async (academicYear?: string, semester
         where,
         include: {
             course: true,
-            teacher: { include: { user: { include: { profile: true } } } },
+            teacher: { include: { user: { select: SAFE_USER_SELECT } } },
             _count: {
                 select: {
                     lmsmodules: true,
@@ -1439,7 +1604,8 @@ export const sendAtRiskReminders = async (
 
 export const getClassAnalytics = async (classId: string) => {
     const gradebook = await getClassGradebook(classId);
-    const scores = (gradebook.roster || []).map(r => r.processScore).filter((s): s is number => s !== null);
+    const roster = gradebook.roster || [];
+    const scores = roster.map(r => r.processScore).filter((s): s is number => s !== null);
 
     const max = scores.length > 0 ? Math.max(...scores) : 0;
     const min = scores.length > 0 ? Math.min(...scores) : 0;
@@ -1451,12 +1617,17 @@ export const getClassAnalytics = async (classId: string) => {
         : 0;
     const stdDev = Math.round(Math.sqrt(variance) * 100) / 100;
 
-    // Identify At-Risk Students (chưa có điểm hoặc processScore < 5.0)
-    const atRiskStudents = (gradebook.roster || []).filter(r => r.processScore === null || r.processScore < 5.0);
+    // Only flag students as at-risk when the class actually has graded scores;
+    // do not flag 100% of untested students in a newly created class.
+    const atRiskStudents = scores.length > 0
+        ? roster.filter(r => r.processScore !== null && r.processScore < 5.0)
+        : [];
+    const untestedStudentsCount = roster.filter(r => r.processScore === null).length;
 
     return {
-        totalStudents: gradebook.roster?.length || 0,
+        totalStudents: roster.length,
         testedStudents: scores.length,
+        untestedStudentsCount,
         maxScore: max,
         minScore: min,
         avgScore: avg,

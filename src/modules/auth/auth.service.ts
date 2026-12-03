@@ -7,6 +7,7 @@ import {
     verifyRefreshToken,
 } from "../../utils/jwt.ts";
 import { AppError } from "../../utils/errors.ts";
+import { resolveEffectiveTeacherLeadership } from "../../utils/prisma-select.ts";
 
 const hashToken = (token: string) => {
     return crypto
@@ -32,6 +33,9 @@ export const login = async (username: string, password: string) => {
                 include: {
                     faculty: { select: { id: true, code: true, name: true } },
                     department: { select: { id: true, code: true, name: true } },
+                    deanOfFaculty: { select: { id: true, code: true, name: true } },
+                    viceDeanOfFaculty: { select: { id: true, code: true, name: true } },
+                    headedDepartment: { select: { id: true, code: true, name: true, facultyId: true } },
                 },
             },
         },
@@ -71,6 +75,14 @@ export const login = async (username: string, password: string) => {
         },
     });
 
+    const resolvedTeacher = user.teacher
+        ? {
+              ...user.teacher,
+              ...resolveEffectiveTeacherLeadership(user.teacher),
+              faculty: user.teacher.deanOfFaculty ?? user.teacher.viceDeanOfFaculty ?? user.teacher.faculty,
+          }
+        : null;
+
     return {
         accessToken,
         refreshToken,
@@ -82,7 +94,7 @@ export const login = async (username: string, password: string) => {
             status: user.status,
             profile: user.profile,
             student: user.student,
-            teacher: user.teacher,
+            teacher: resolvedTeacher,
         },
     };
 };

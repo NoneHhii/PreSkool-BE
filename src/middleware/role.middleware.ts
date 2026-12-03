@@ -49,7 +49,11 @@ export const requireTeacherPosition = (
             });
         }
 
-        if (!positions.includes(req.user.teacher.position)) {
+        const userPositions = req.user.teacher.effectivePositions?.length
+            ? req.user.teacher.effectivePositions
+            : [req.user.teacher.position];
+
+        if (!userPositions.some((p) => positions.includes(p))) {
             return res.status(403).json({
                 message: `Forbidden: Required position (${positions.join(" or ")})`,
             });
@@ -103,7 +107,10 @@ export const requireAdminOrPosition = (
         if (
             req.user.role === "TEACHER" &&
             req.user.teacher &&
-            positions.includes(req.user.teacher.position)
+            (req.user.teacher.effectivePositions?.length
+                ? req.user.teacher.effectivePositions
+                : [req.user.teacher.position]
+            ).some((p) => positions.includes(p))
         ) {
             return next();
         }

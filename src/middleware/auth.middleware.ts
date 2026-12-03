@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from "express";
 import { verifyAccessToken } from "../utils/jwt.ts";
 import prisma from "../config/prisma.ts";
 import type { TeacherPosition } from "@prisma/client";
+import { resolveEffectiveTeacherLeadership } from "../utils/prisma-select.ts";
 
 export interface AuthUserContext {
     id: string;
@@ -14,8 +15,12 @@ export interface AuthUserContext {
         id: string;
         teacherCode: string;
         position: TeacherPosition;
+        effectivePositions: TeacherPosition[];
         facultyId: string | null;
         departmentId: string | null;
+        deanFacultyId: string | null;
+        viceDeanFacultyId: string | null;
+        headedDepartmentId: string | null;
     };
 }
 
@@ -62,6 +67,9 @@ export const authenticate = async (
                         position: true,
                         facultyId: true,
                         departmentId: true,
+                        deanOfFaculty: { select: { id: true } },
+                        viceDeanOfFaculty: { select: { id: true } },
+                        headedDepartment: { select: { id: true, facultyId: true } },
                     },
                 },
             },
@@ -83,6 +91,14 @@ export const authenticate = async (
             });
         }
 
+        const effectiveTeacher = dbUser.teacher
+            ? {
+                  id: dbUser.teacher.id,
+                  teacherCode: dbUser.teacher.teacherCode,
+                  ...resolveEffectiveTeacherLeadership(dbUser.teacher),
+              }
+            : undefined;
+
         req.user = {
             id: dbUser.id,
             userId: dbUser.id,
@@ -90,7 +106,7 @@ export const authenticate = async (
             isAuditor: Boolean(dbUser.isAuditor) || req.headers["x-auditor-mode"] === "true",
             studentId: dbUser.student?.id,
             teacherId: dbUser.teacher?.id,
-            teacher: dbUser.teacher ?? undefined,
+            teacher: effectiveTeacher,
         };
 
         next();

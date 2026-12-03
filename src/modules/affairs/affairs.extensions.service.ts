@@ -453,3 +453,11 @@ export const getEvaluationSurveyResults = async (surveyId: string, teacherIdFilt
 
     return { survey, totalSubmissions: submissions.length, classes };
 };
+
+export const deleteEvaluationSurvey = async (id: string) => {
+    const existing = await prisma.teacherEvaluationSurvey.findUnique({ where: { id } });
+    if (!existing) throw new AppError(404, "SURVEY_NOT_FOUND", "Không tìm thấy đợt khảo sát.");
+
+    await prisma.teacherEvaluationSurvey.delete({ where: { id } });
+    return { deletedId: id };
+};

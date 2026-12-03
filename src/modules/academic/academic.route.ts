@@ -161,7 +161,8 @@ router.get("/attendance/student/:id", academicController.getStudentAttendanceSta
 
 // Standing & Graduation Audit (Phase P2)
 router.post("/standing/evaluate", requireRole("ADMIN"), academicController.evaluateAcademicStanding);
-router.get("/standing", requireRole("ADMIN", "TEACHER", "STUDENT"), academicController.getAcademicStanding);
+router.get("/standing", requireRole("ADMIN", "TEACHER"), academicController.getAcademicStanding);
+router.get("/standing/my", requireRole("STUDENT"), academicController.getAcademicStanding);
 router.get("/graduation-audit/my", requireRole("STUDENT"), academicController.getMyGraduationAudit);
 
 // Dashboard Stats (Phase 5)

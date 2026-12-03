@@ -8,7 +8,7 @@ const router = Router();
 router.use(authenticate);
 
 // Exams & Rooms
-router.get("/exams", examinationController.getExams);
+router.get("/exams", requireRole("ADMIN", "TEACHER"), examinationController.getExams);
 router.get("/my-exams", requireRole("STUDENT"), examinationController.getMyExams);
 router.post("/exams", requireRole("ADMIN"), examinationController.createExam);
 router.put("/exams/:examId", requireRole("ADMIN"), examinationController.updateExam);

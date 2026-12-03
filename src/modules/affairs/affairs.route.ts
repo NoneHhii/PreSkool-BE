@@ -35,6 +35,7 @@ router.delete("/discipline/:id", requireNotAuditor, requireRole("ADMIN"), affair
 router.get("/evaluations/surveys", requireRole("ADMIN", "TEACHER", "STUDENT"), affairsController.listEvaluationSurveys);
 router.post("/evaluations/surveys", requireNotAuditor, requireRole("ADMIN"), affairsController.createEvaluationSurvey);
 router.put("/evaluations/surveys/:id", requireNotAuditor, requireRole("ADMIN"), affairsController.updateEvaluationSurvey);
+router.delete("/evaluations/surveys/:id", requireNotAuditor, requireRole("ADMIN"), affairsController.deleteEvaluationSurvey);
 router.post("/evaluations/surveys/:surveyId/submit", requireNotAuditor, requireRole("STUDENT"), affairsController.submitEvaluation);
 router.get("/evaluations/surveys/:surveyId/results", requireRole("ADMIN", "TEACHER"), affairsController.getEvaluationSurveyResults);
 

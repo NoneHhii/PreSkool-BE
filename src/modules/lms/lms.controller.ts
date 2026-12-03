@@ -577,14 +577,27 @@ export const createComment = async (req: Request, res: Response) => {
 
 export const voteForum = async (req: Request, res: Response) => {
     try {
-        const userId = (req as any).user.id;
+        const user = (req as any).user;
+        const userId = user?.userId || user?.id;
         const result = validation.voteForumSchema.safeParse(req.body);
-        if (!result.success) return res.status(400).json({ message: "Invalid data", errors: result.error.flatten() });
+        if (!result.success) {
+            return res.status(400).json({
+                statusCode: 400,
+                errorCode: "VALIDATION_ERROR",
+                message: "Dữ liệu bình chọn không hợp lệ.",
+                errors: result.error.flatten(),
+            });
+        }
 
-        const response = await lmsService.voteForum(userId, result.data.threadId, result.data.commentId, result.data.vote);
+        const response = await lmsService.voteForum(
+            userId,
+            result.data.threadId || undefined,
+            result.data.commentId || undefined,
+            result.data.vote
+        );
         return res.status(200).json(response);
-    } catch (error: any) {
-        return res.status(400).json({ message: error.message });
+    } catch (error) {
+        return handleControllerError(res, error);
     }
 };
 

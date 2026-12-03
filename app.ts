@@ -20,6 +20,7 @@ import { authenticate } from "./src/middleware/auth.middleware.ts";
 import { requireNotAuditor } from "./src/middleware/role.middleware.ts";
 import { handleOptionalCourseFileUpload, UPLOAD_ROOT_DIR } from "./src/config/upload.ts";
 import { uploadFile as uploadLmsFileHandler } from "./src/modules/lms/lms.controller.ts";
+import { stripSensitiveKeys } from "./src/utils/prisma-select.ts";
 
 const app = express();
 
@@ -33,6 +34,11 @@ app.use(cors({
 }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+app.use((_req, res, next) => {
+    const originalJson = res.json.bind(res);
+    res.json = (body: any) => originalJson(stripSensitiveKeys(body));
+    next();
+});
 app.use("/uploads", express.static(UPLOAD_ROOT_DIR));
 
 app.get(["/", "/health", "/api/health"], (req, res) => {

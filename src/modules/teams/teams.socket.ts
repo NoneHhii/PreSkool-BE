@@ -1,27 +1,85 @@
 import { Server as SocketIOServer, Socket } from "socket.io";
-import jwt from "jsonwebtoken";
 import prisma from "../../config/prisma.ts";
+import { verifyAccessToken } from "../../utils/jwt.ts";
+
+interface SocketUserContext {
+    id: string;
+    role: "ADMIN" | "TEACHER" | "STUDENT";
+    teacherId?: string;
+}
+
+async function isMeetingHostOrAdmin(meetingId: string, user: SocketUserContext): Promise<boolean> {
+    if (user.role === "ADMIN") return true;
+    const meeting = await prisma.teamMeeting.findUnique({
+        where: { id: meetingId },
+        select: {
+            hostId: true,
+            team: {
+                select: {
+                    class: { select: { teacherId: true } },
+                    members: {
+                        where: { userId: user.id, role: { in: ["OWNER", "MODERATOR"] } },
+                        select: { id: true },
+                    },
+                },
+            },
+        },
+    });
+    if (!meeting) return false;
+    if (meeting.hostId === user.id) return true;
+    if (user.teacherId && meeting.team?.class?.teacherId === user.teacherId) return true;
+    if ((meeting.team?.members?.length ?? 0) > 0) return true;
+    return false;
+}
+
+const isSpoofedHostControlStroke = (stroke: any): boolean => {
+    if (!stroke || typeof stroke !== "object") return false;
+    if (stroke.__hostControl === true || stroke.hostControl === true) return true;
+    const strokeType = typeof stroke.type === "string" ? stroke.type.toUpperCase() : "";
+    return strokeType.startsWith("HOST_") || strokeType.startsWith("CONTROL_");
+};
 
 export const initTeamsSocket = (io: SocketIOServer) => {
-    // Middleware for JWT Authentication on WebSocket connection
+    // Middleware for JWT + Active User verification on WebSocket connection
     io.use(async (socket: Socket, next) => {
         try {
-            const token = socket.handshake.auth?.token || socket.handshake.headers?.authorization?.replace("Bearer ", "");
+            const rawAuth = socket.handshake.auth?.token || socket.handshake.headers?.authorization;
+            const token = typeof rawAuth === "string" ? rawAuth.replace(/^Bearer\s+/i, "").trim() : "";
             if (!token) {
                 return next(new Error("Authentication token required"));
             }
 
-            const decoded = jwt.verify(token, process.env.JWT_SECRET || "default_secret") as any;
-            (socket as any).userId = decoded.userId || decoded.id;
+            const decoded = verifyAccessToken(token);
+            const dbUser = await prisma.user.findUnique({
+                where: { id: decoded.userId },
+                select: {
+                    id: true,
+                    role: true,
+                    status: true,
+                    teacher: { select: { id: true } },
+                },
+            });
+            if (!dbUser || dbUser.status !== "ACTIVE") {
+                return next(new Error("Unauthorized or inactive user"));
+            }
+
+            const ctx: SocketUserContext = {
+                id: dbUser.id,
+                role: dbUser.role,
+                teacherId: dbUser.teacher?.id,
+            };
+            (socket as any).userId = dbUser.id;
+            socket.data.user = ctx;
             next();
-        } catch (err: any) {
+        } catch {
             next(new Error("Invalid token"));
         }
     });
 
     io.on("connection", async (socket: Socket) => {
-        const userId = (socket as any).userId;
-        if (!userId) return;
+        const userCtx = socket.data.user as SocketUserContext | undefined;
+        const userId = userCtx?.id || (socket as any).userId;
+        if (!userId || !userCtx) return;
 
         // 1. Set User Presence Online
         await prisma.user.update({
@@ -55,6 +113,17 @@ export const initTeamsSocket = (io: SocketIOServer) => {
         socket.on("leave_meeting", (meetingId: string) => {
             socket.leave(`meeting_${meetingId}`);
             socket.to(`meeting_${meetingId}`).emit("user_left_meeting", { userId });
+        });
+
+        // Waiting room / lobby request from student
+        socket.on("lobby_request", (data: { meetingId: string; displayName?: string }) => {
+            if (!data?.meetingId) return;
+            socket.to(`meeting_${data.meetingId}`).emit("lobby_knock", {
+                meetingId: data.meetingId,
+                userId,
+                displayName: data.displayName || null,
+                requestedAt: new Date().toISOString(),
+            });
         });
 
         // 3. Real-time Chat & Typing Indicators
@@ -99,7 +168,7 @@ export const initTeamsSocket = (io: SocketIOServer) => {
             });
         });
 
-        // 5. Interactive Classroom Real-time Events
+        // 5. Interactive Classroom Real-time Events (Server-verified host controls)
         socket.on("raise_hand", (data: { meetingId: string; userName: string }) => {
             io.to(`meeting_${data.meetingId}`).emit("hand_raised", { userId, userName: data.userName });
         });
@@ -108,16 +177,90 @@ export const initTeamsSocket = (io: SocketIOServer) => {
             io.to(`meeting_${data.meetingId}`).emit("hand_lowered", { userId });
         });
 
-        socket.on("mute_all_forced", (data: { meetingId: string }) => {
-            socket.to(`meeting_${data.meetingId}`).emit("force_muted_by_host");
+        socket.on("mute_all_forced", async (data: { meetingId: string }) => {
+            if (!data?.meetingId) return;
+            const allowed = await isMeetingHostOrAdmin(data.meetingId, userCtx);
+            if (!allowed) {
+                socket.emit("host_action_error", {
+                    errorCode: "TEAMS_NOT_MEETING_HOST",
+                    message: "Chỉ chủ trì cuộc họp hoặc Admin mới được tắt mic toàn phòng.",
+                });
+                return;
+            }
+            socket.to(`meeting_${data.meetingId}`).emit("force_muted_by_host", {
+                meetingId: data.meetingId,
+                issuedBy: userId,
+            });
         });
 
-        socket.on("live_poll_started", (data: { meetingId: string; poll: any }) => {
+        socket.on(
+            "host_control",
+            async (data: {
+                meetingId: string;
+                action:
+                    | "MUTE_ALL"
+                    | "MUTE_USER"
+                    | "KICK_USER"
+                    | "LOCK_ROOM"
+                    | "UNLOCK_ROOM"
+                    | "ADMIT_LOBBY"
+                    | "REJECT_LOBBY"
+                    | "ASSIGN_BREAKOUT"
+                    | "RECORDING_STATE";
+                targetUserId?: string;
+                payload?: any;
+            }) => {
+                if (!data?.meetingId || !data?.action) return;
+                const allowed = await isMeetingHostOrAdmin(data.meetingId, userCtx);
+                if (!allowed) {
+                    socket.emit("host_action_error", {
+                        errorCode: "TEAMS_NOT_MEETING_HOST",
+                        message: "Chỉ chủ trì cuộc họp hoặc Admin mới được thực hiện điều khiển phòng.",
+                    });
+                    return;
+                }
+
+                const eventPayload = {
+                    meetingId: data.meetingId,
+                    action: data.action,
+                    targetUserId: data.targetUserId ?? null,
+                    payload: data.payload ?? null,
+                    issuedBy: userId,
+                    issuedAt: new Date().toISOString(),
+                };
+
+                if (
+                    data.targetUserId &&
+                    ["MUTE_USER", "KICK_USER", "ADMIT_LOBBY", "REJECT_LOBBY"].includes(data.action)
+                ) {
+                    io.to(`user_${data.targetUserId}`).emit("host_control_event", eventPayload);
+                } else {
+                    io.to(`meeting_${data.meetingId}`).emit("host_control_event", eventPayload);
+                }
+            }
+        );
+
+        socket.on("live_poll_started", async (data: { meetingId: string; poll: any }) => {
+            if (!data?.meetingId) return;
+            const allowed = await isMeetingHostOrAdmin(data.meetingId, userCtx);
+            if (!allowed) {
+                socket.emit("host_action_error", {
+                    errorCode: "TEAMS_NOT_MEETING_HOST",
+                    message: "Chỉ chủ trì cuộc họp mới được phát bình chọn trực tiếp.",
+                });
+                return;
+            }
             io.to(`meeting_${data.meetingId}`).emit("new_live_poll", data.poll);
         });
 
         socket.on("whiteboard_draw", (data: { meetingId: string; stroke: any }) => {
-            socket.to(`meeting_${data.meetingId}`).emit("whiteboard_stroke", data.stroke);
+            if (!data?.meetingId || isSpoofedHostControlStroke(data?.stroke)) {
+                return;
+            }
+            socket.to(`meeting_${data.meetingId}`).emit("whiteboard_stroke", {
+                ...data.stroke,
+                fromUserId: userId,
+            });
         });
 
         // 6. Handle Disconnect
